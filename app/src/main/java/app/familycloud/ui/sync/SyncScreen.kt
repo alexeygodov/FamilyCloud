@@ -9,7 +9,10 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -21,7 +24,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.BatteryChargingFull
@@ -31,6 +35,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Photo
 import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
@@ -50,9 +55,12 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -66,11 +74,14 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.familycloud.R
 import app.familycloud.data.db.SyncPairEntity
 import app.familycloud.sync.LocalAlbum
 import app.familycloud.ui.components.EmptyState
+import app.familycloud.ui.components.LoadingList
 import app.familycloud.ui.components.Notice
 import app.familycloud.ui.components.NoticeTone
 import app.familycloud.ui.components.TransferBarState
@@ -90,12 +101,22 @@ fun SyncRoute(
 ) {
     val rows by viewModel.rows.collectAsStateWithLifecycle()
     val albums by viewModel.albums.collectAsStateWithLifecycle()
+    val albumsLoading by viewModel.albumsLoading.collectAsStateWithLifecycle()
     val draft by viewModel.draft.collectAsStateWithLifecycle()
     val dismissed by viewModel.dismissed.collectAsStateWithLifecycle(emptySet())
     val transfer = rememberWorkTransfer("sync-now")
     val context = LocalContext.current
-    var showAlbums by remember { mutableStateOf(false) }
-    var explain by remember { mutableStateOf(false) }
+    var showAlbums by rememberSaveable { mutableStateOf(false) }
+    var explain by rememberSaveable { mutableStateOf(false) }
+    var resumeTick by remember { mutableIntStateOf(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        resumeTick += 1
+        viewModel.reload()
+        if (showAlbums) viewModel.loadAlbums()
+    }
+    LaunchedEffect(showAlbums) {
+        if (showAlbums) viewModel.loadAlbums()
+    }
     val permissions = remember {
         buildList {
             if (Build.VERSION.SDK_INT >= 33) {
@@ -110,26 +131,33 @@ fun SyncRoute(
         }
     }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        viewModel.loadAlbums()
+        resumeTick += 1
         showAlbums = true
     }
-    val partial = Build.VERSION.SDK_INT >= 34 &&
-        ContextCompat.checkSelfPermission(context, android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) ==
-        android.content.pm.PackageManager.PERMISSION_GRANTED &&
-        ContextCompat.checkSelfPermission(context, android.Manifest.permission.READ_MEDIA_IMAGES) !=
-        android.content.pm.PackageManager.PERMISSION_GRANTED
-    val power = context.getSystemService(android.os.PowerManager::class.java)
-    val batteryOptimized = power?.isIgnoringBatteryOptimizations(context.packageName) == false
-    val imagesGranted = mediaGranted(context)
-    val locationMissing = ContextCompat.checkSelfPermission(
-        context,
-        android.Manifest.permission.ACCESS_MEDIA_LOCATION,
-    ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+    val partial = remember(resumeTick) {
+        Build.VERSION.SDK_INT >= 34 &&
+            ContextCompat.checkSelfPermission(context, android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED &&
+            ContextCompat.checkSelfPermission(context, android.Manifest.permission.READ_MEDIA_IMAGES) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+    val batteryOptimized = remember(resumeTick) {
+        val power = context.getSystemService(android.os.PowerManager::class.java)
+        power?.isIgnoringBatteryOptimizations(context.packageName) == false
+    }
+    val imagesGranted = remember(resumeTick) { mediaGranted(context) }
+    val locationMissing = remember(resumeTick) {
+        ContextCompat.checkSelfPermission(
+            context,
+            android.Manifest.permission.ACCESS_MEDIA_LOCATION,
+        ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
     val banner = rememberBanner(rows, transfer != null)
 
     SyncScreen(
         rows = rows,
         albums = albums,
+        albumsLoading = albumsLoading,
         draft = draft,
         dismissed = dismissed,
         showAlbums = showAlbums,
@@ -145,7 +173,6 @@ fun SyncRoute(
         onCancelSync = viewModel::cancelSync,
         onAddAlbum = {
             if (imagesGranted) {
-                viewModel.loadAlbums()
                 showAlbums = true
             } else {
                 explain = true
@@ -204,6 +231,7 @@ private fun rememberBanner(rows: List<PairRow>, running: Boolean): SyncBanner {
 fun SyncScreen(
     rows: List<PairRow>,
     albums: List<LocalAlbum>,
+    albumsLoading: Boolean,
     draft: SyncDraft?,
     dismissed: Set<String>,
     showAlbums: Boolean,
@@ -268,7 +296,7 @@ fun SyncScreen(
     ) { padding ->
         LazyColumn(
             Modifier.fillMaxSize().padding(padding),
-            contentPadding = PaddingValues(Dimens.l),
+            contentPadding = PaddingValues(start = Dimens.l, top = Dimens.l, end = Dimens.l, bottom = Dimens.fabClearance),
             verticalArrangement = Arrangement.spacedBy(Dimens.m),
         ) {
             item { StatusCard(banner, transfer, rows, onRetry, onCancelSync) }
@@ -304,7 +332,10 @@ fun SyncScreen(
     }
     if (explainPermission) {
         ModalBottomSheet(onDismissRequest = onDismissExplain) {
-            Column(Modifier.padding(Dimens.l), verticalArrangement = Arrangement.spacedBy(Dimens.m)) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()).padding(Dimens.l),
+                verticalArrangement = Arrangement.spacedBy(Dimens.m),
+            ) {
                 Text(stringResource(R.string.sync_permission_title), style = MaterialTheme.typography.titleLarge)
                 Text(stringResource(R.string.sync_permission_explain))
                 TextButton(onClick = onExplainContinue) { Text(stringResource(R.string.sync_continue)) }
@@ -312,26 +343,18 @@ fun SyncScreen(
         }
     }
     if (showAlbums) {
-        ModalBottomSheet(onDismissRequest = onDismissAlbums) {
-            Text(
-                stringResource(R.string.sync_pick_album),
-                style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.padding(horizontal = Dimens.l, vertical = Dimens.s),
-            )
-            if (albums.isEmpty()) {
-                Text(stringResource(R.string.sync_no_albums), modifier = Modifier.padding(Dimens.l))
-            }
-            albums.forEach { album ->
-                val added = album.bucketId in usedBuckets
-                TextButton(
-                    onClick = { onPickAlbum(album) },
-                    enabled = !added,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    AlbumLine(album, added)
-                }
-            }
-        }
+        AlbumPickerSheet(
+            albums = albums,
+            albumsLoading = albumsLoading,
+            usedBuckets = usedBuckets,
+            imagesGranted = imagesGranted,
+            onDismiss = onDismissAlbums,
+            onPickAlbum = onPickAlbum,
+            onOpenSettings = {
+                onDismissAlbums()
+                onOpenSettings()
+            },
+        )
     }
     if (draft != null) {
         OptionsSheet(draft, onConfirmDraft, onCancelDraft)
@@ -544,24 +567,146 @@ private fun PairCard(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AlbumLine(album: LocalAlbum, added: Boolean) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        if (album.coverUri != null) {
+private fun AlbumPickerSheet(
+    albums: List<LocalAlbum>,
+    albumsLoading: Boolean,
+    usedBuckets: Set<String>,
+    imagesGranted: Boolean,
+    onDismiss: () -> Unit,
+    onPickAlbum: (LocalAlbum) -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+    ) {
+        Text(
+            stringResource(R.string.sync_pick_album),
+            style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.padding(horizontal = Dimens.l, vertical = Dimens.s),
+        )
+        when {
+            albumsLoading && albums.isEmpty() -> {
+                LoadingList(
+                    rows = 5,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = Dimens.l),
+                )
+            }
+            albums.isEmpty() -> {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = Dimens.l, vertical = Dimens.m),
+                    verticalArrangement = Arrangement.spacedBy(Dimens.m),
+                ) {
+                    Text(
+                        stringResource(R.string.sync_no_albums),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (!imagesGranted) {
+                        Button(onClick = onOpenSettings) {
+                            Text(stringResource(R.string.open_settings))
+                        }
+                    }
+                }
+            }
+            else -> {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                    contentPadding = PaddingValues(bottom = Dimens.xl),
+                ) {
+                    items(albums, key = { it.bucketId }) { album ->
+                        val added = album.bucketId in usedBuckets
+                        AlbumRow(
+                            album = album,
+                            added = added,
+                            onClick = { onPickAlbum(album) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlbumRow(
+    album: LocalAlbum,
+    added: Boolean,
+    onClick: () -> Unit,
+) {
+    val titleColor = if (added) {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    val subtitleColor = if (added) {
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = !added, onClick = onClick)
+            .padding(horizontal = Dimens.l, vertical = Dimens.s),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AlbumCover(album.coverUri)
+        Column(Modifier.padding(start = Dimens.m).weight(1f)) {
+            Text(
+                album.name,
+                style = MaterialTheme.typography.titleMedium,
+                color = titleColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                pluralStringResource(R.plurals.files, album.count, album.count),
+                style = MaterialTheme.typography.bodyMedium,
+                color = subtitleColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (added) {
+            Text(
+                stringResource(R.string.sync_added),
+                style = MaterialTheme.typography.labelLarge,
+                color = subtitleColor,
+                modifier = Modifier.padding(start = Dimens.s),
+            )
+        }
+    }
+}
+
+@Composable
+private fun AlbumCover(coverUri: Uri?) {
+    var failed by remember(coverUri) { mutableStateOf(false) }
+    Box(
+        modifier = Modifier
+            .size(Dimens.previewLarge)
+            .clip(MaterialTheme.shapes.small)
+            .background(MaterialTheme.colorScheme.surfaceVariant),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (coverUri != null && !failed) {
             AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current).data(album.coverUri).build(),
+                model = ImageRequest.Builder(LocalContext.current).data(coverUri).build(),
                 contentDescription = null,
-                modifier = Modifier.size(Dimens.previewLarge).clip(RoundedCornerShape(Dimens.s)),
+                modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
+                onError = { failed = true },
             )
         } else {
-            Icon(Icons.Filled.Photo, contentDescription = null, modifier = Modifier.size(Dimens.previewLarge))
+            Icon(
+                Icons.Filled.Photo,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
-        Column(Modifier.padding(start = Dimens.m).weight(1f)) {
-            Text(album.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(pluralStringResource(R.plurals.files, album.count, album.count), style = MaterialTheme.typography.bodySmall)
-        }
-        if (added) Text(stringResource(R.string.sync_added))
     }
 }
 
@@ -578,7 +723,10 @@ private fun OptionsSheet(
     var charging by rememberSaveable { mutableStateOf(false) }
     var onlyNew by rememberSaveable { mutableStateOf(false) }
     ModalBottomSheet(onDismissRequest = onCancel) {
-        Column(Modifier.padding(Dimens.l), verticalArrangement = Arrangement.spacedBy(Dimens.m)) {
+        Column(
+            Modifier.verticalScroll(rememberScrollState()).padding(Dimens.l),
+            verticalArrangement = Arrangement.spacedBy(Dimens.m),
+        ) {
             Text(stringResource(R.string.sync_what), style = MaterialTheme.typography.titleLarge)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(Dimens.s)) {
                 FilterChip(photos, { photos = !photos }, label = { Text(stringResource(R.string.sync_photos)) })
@@ -633,6 +781,8 @@ private fun failureLabel(code: String): String {
 private fun mediaGranted(context: android.content.Context): Boolean {
     return if (Build.VERSION.SDK_INT >= 33) {
         ContextCompat.checkSelfPermission(context, android.Manifest.permission.READ_MEDIA_IMAGES) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(context, android.Manifest.permission.READ_MEDIA_VIDEO) ==
             android.content.pm.PackageManager.PERMISSION_GRANTED ||
             (Build.VERSION.SDK_INT >= 34 && ContextCompat.checkSelfPermission(
                 context,

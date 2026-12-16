@@ -8,6 +8,8 @@ import app.familycloud.AppContainer
 import app.familycloud.data.db.SyncPairEntity
 import app.familycloud.sync.LocalAlbum
 import app.familycloud.sync.SyncScheduler
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -23,10 +25,12 @@ class SyncViewModel(
 ) : AndroidViewModel(app) {
     val rows = MutableStateFlow<List<PairRow>>(emptyList())
     val albums = MutableStateFlow<List<LocalAlbum>>(emptyList())
+    val albumsLoading = MutableStateFlow(false)
     val draft = MutableStateFlow<SyncDraft?>(null)
     val dismissed = container.settings.dismissedNotices
     var pendingAlbum: LocalAlbum? = null
     private var editing: SyncPairEntity? = null
+    private var albumsJob: Job? = null
 
     fun pickLabel(): String = editing?.albumName ?: pendingAlbum?.name.orEmpty()
 
@@ -49,13 +53,24 @@ class SyncViewModel(
     }
 
     fun loadAlbums() {
-        viewModelScope.launch {
-            albums.value = try {
-                container.scanner.albums()
-            } catch (_: SecurityException) {
-                emptyList()
+        albumsJob?.cancel()
+        val job = viewModelScope.launch {
+            albumsLoading.value = true
+            try {
+                albums.value = try {
+                    container.scanner.albums()
+                } catch (_: SecurityException) {
+                    emptyList()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } finally {
+                if (albumsJob === kotlin.coroutines.coroutineContext[Job]) {
+                    albumsLoading.value = false
+                }
             }
         }
+        albumsJob = job
     }
 
     fun onFolderPicked(folder: String) {

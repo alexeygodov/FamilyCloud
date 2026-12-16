@@ -25,24 +25,88 @@ data class LocalMedia(
     val video: Boolean,
 )
 
-class MediaScanner(private val context: Context) {
-    suspend fun albums(): List<LocalAlbum> = withContext(Dispatchers.IO) {
-        val found = linkedMapOf<String, Bucket>()
-        buckets(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, video = false, found)
-        buckets(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, video = true, found)
-        found.map { (id, bucket) ->
-            val collection = if (bucket.video) {
-                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-            } else {
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+internal data class ScannedBucket(
+    val bucketId: String,
+    val name: String,
+    val count: Int,
+    val coverImageId: Long?,
+)
+
+internal class AlbumBucketAccumulator {
+    private val buckets = linkedMapOf<String, Entry>()
+
+    fun add(bucketId: String?, displayName: String?, mediaId: Long, video: Boolean) {
+        if (bucketId.isNullOrBlank()) return
+        val cleanName = displayName?.takeIf { it.isNotBlank() }
+        val current = buckets[bucketId]
+        if (current == null) {
+            buckets[bucketId] = Entry(
+                name = cleanName.orEmpty(),
+                count = 1,
+                lastMediaId = mediaId,
+                coverImageId = if (video) null else mediaId,
+            )
+            return
+        }
+        current.count += 1
+        if (mediaId >= current.lastMediaId) {
+            current.lastMediaId = mediaId
+            if (cleanName != null) {
+                current.name = cleanName
             }
-            LocalAlbum(
+        } else if (current.name.isBlank() && cleanName != null) {
+            current.name = cleanName
+        }
+        if (!video) {
+            val prevImage = current.coverImageId
+            if (prevImage == null || mediaId >= prevImage) {
+                current.coverImageId = mediaId
+            }
+        }
+    }
+
+    fun build(): List<ScannedBucket> {
+        return buckets.map { (id, entry) ->
+            ScannedBucket(
                 bucketId = id,
-                name = bucket.name,
-                count = bucket.count,
-                coverUri = ContentUris.withAppendedId(collection, bucket.lastId),
+                name = entry.name.ifBlank { id },
+                count = entry.count,
+                coverImageId = entry.coverImageId,
             )
         }.sortedBy { it.name.lowercase() }
+    }
+
+    private data class Entry(
+        var name: String,
+        var count: Int,
+        var lastMediaId: Long,
+        var coverImageId: Long?,
+    )
+}
+
+class MediaScanner(private val context: Context) {
+    suspend fun albums(): List<LocalAlbum> = withContext(Dispatchers.IO) {
+        val accumulator = AlbumBucketAccumulator()
+        try {
+            buckets(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, video = false, accumulator)
+        } catch (_: SecurityException) {
+            // Video collection may still be readable when images access is denied.
+        }
+        try {
+            buckets(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, video = true, accumulator)
+        } catch (_: SecurityException) {
+            // Image collection may still be readable when video access is denied.
+        }
+        accumulator.build().map { bucket ->
+            LocalAlbum(
+                bucketId = bucket.bucketId,
+                name = bucket.name,
+                count = bucket.count,
+                coverUri = bucket.coverImageId?.let {
+                    ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, it)
+                },
+            )
+        }
     }
 
     suspend fun files(bucketId: String, photos: Boolean, videos: Boolean, modifiedSinceMillis: Long?): List<LocalMedia> =
@@ -57,26 +121,19 @@ class MediaScanner(private val context: Context) {
             result
         }
 
-    private fun buckets(collection: Uri, video: Boolean, into: MutableMap<String, Bucket>) {
+    private fun buckets(collection: Uri, video: Boolean, into: AlbumBucketAccumulator) {
         val projection = arrayOf(BUCKET_ID, BUCKET_NAME, MediaStore.MediaColumns._ID)
         context.contentResolver.query(collection, projection, null, null, null)?.use { cursor ->
             val bucketCol = cursor.getColumnIndexOrThrow(BUCKET_ID)
             val albumCol = cursor.getColumnIndexOrThrow(BUCKET_NAME)
             val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
             while (cursor.moveToNext()) {
-                val id = cursor.getString(bucketCol) ?: continue
-                val mediaId = cursor.getLong(idCol)
-                val current = into[id]
-                if (current == null) {
-                    into[id] = Bucket(cursor.getString(albumCol) ?: "", 1, mediaId, video)
-                } else {
-                    current.count += 1
-                    if (mediaId >= current.lastId) {
-                        current.lastId = mediaId
-                        current.video = video
-                        current.name = cursor.getString(albumCol) ?: current.name
-                    }
-                }
+                into.add(
+                    bucketId = cursor.getString(bucketCol),
+                    displayName = cursor.getString(albumCol),
+                    mediaId = cursor.getLong(idCol),
+                    video = video,
+                )
             }
         }
     }
@@ -131,8 +188,6 @@ class MediaScanner(private val context: Context) {
             }
         }
     }
-
-    private data class Bucket(var name: String, var count: Int, var lastId: Long, var video: Boolean)
 
     private companion object {
         const val BUCKET_ID = "bucket_id"
