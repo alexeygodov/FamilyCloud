@@ -83,6 +83,14 @@ class SettingsRepository(context: Context) {
 
     val dismissedNotices: Flow<Set<String>> = dataStore.data.map { it[DISMISSED] ?: emptySet() }
 
+    val gridView: Flow<Boolean> = dataStore.data.map { it[GRID_VIEW] ?: false }
+
+    suspend fun setGridView(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[GRID_VIEW] = enabled
+        }
+    }
+
     suspend fun dismissNotice(id: String) {
         dataStore.edit { prefs ->
             prefs[DISMISSED] = (prefs[DISMISSED] ?: emptySet()) + id
@@ -119,5 +127,6 @@ class SettingsRepository(context: Context) {
         val ALLOW_HTTP = booleanPreferencesKey("allow_http")
         val AUTH_SCHEME = stringPreferencesKey("auth_scheme")
         val DISMISSED = stringSetPreferencesKey("dismissed_notices")
+        val GRID_VIEW = booleanPreferencesKey("grid_view")
     }
 }

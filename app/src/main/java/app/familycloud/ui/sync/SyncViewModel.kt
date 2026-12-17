@@ -1,12 +1,14 @@
 package app.familycloud.ui.sync
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.work.WorkManager
 import app.familycloud.AppContainer
 import app.familycloud.data.db.SyncPairEntity
 import app.familycloud.sync.LocalAlbum
+import app.familycloud.sync.PendingSummary
 import app.familycloud.sync.SyncScheduler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -15,7 +17,12 @@ import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.ZoneId
 
-data class PairRow(val pair: SyncPairEntity, val pending: Int)
+data class PairRow(
+    val pair: SyncPairEntity,
+    val pending: Int,
+    val pendingBytes: Long = 0L,
+    val coverUri: Uri? = null,
+)
 
 data class SyncDraft(val album: LocalAlbum, val folder: String)
 
@@ -41,13 +48,18 @@ class SyncViewModel(
     fun reload() {
         viewModelScope.launch {
             val pairs = container.sync.pairs()
+            val covers = try {
+                container.scanner.albums().associate { it.bucketId to it.coverUri }
+            } catch (_: SecurityException) {
+                emptyMap()
+            }
             rows.value = pairs.map { pair ->
-                val pending = try {
-                    container.sync.pendingCount(pair)
+                val summary = try {
+                    container.sync.pendingSummary(pair)
                 } catch (_: SecurityException) {
-                    0
+                    PendingSummary(0, 0L)
                 }
-                PairRow(pair, pending)
+                PairRow(pair, summary.count, summary.bytes, covers[pair.bucketId])
             }
         }
     }

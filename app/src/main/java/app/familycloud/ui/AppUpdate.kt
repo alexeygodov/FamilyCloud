@@ -14,9 +14,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -118,17 +123,26 @@ internal fun AppUpdateButton(
     label: String = stringResource(R.string.update_button),
     model: UpdateViewModel = viewModel(),
 ) {
+    TextButton(onClick = model::check) { Text(label) }
+    AppUpdateDialog(model)
+}
+
+@Composable
+internal fun AppUpdateDialog(model: UpdateViewModel) {
     val state by model.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    var permissionTick by remember { mutableIntStateOf(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        permissionTick += 1
+    }
     val installer = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         model.dismiss()
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        // Require another explicit tap; never start an installer automatically after settings.
+        permissionTick += 1
     }
-    TextButton(onClick = model::check) { Text(label) }
     if (state.visible) {
-        val canInstall = context.packageManager.canRequestPackageInstalls()
+        val canInstall = remember(permissionTick) { context.packageManager.canRequestPackageInstalls() }
         val versionName = state.versionName
         val title = when {
             state.ready != null && versionName != null ->

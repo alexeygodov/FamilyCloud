@@ -51,6 +51,23 @@ class WebDavClient(
         }
     }
 
+    suspend fun quota(url: String): WebDavResult<StorageQuota?> = call(url) { target ->
+        val request = Request.Builder()
+            .url(target)
+            .header("Depth", "0")
+            .header("Content-Type", XML)
+            .method("PROPFIND", QUOTA_BODY)
+            .build()
+        request.await().use { response ->
+            if (response.code == 207) {
+                val body = response.body.string()
+                WebDavResult.Ok(PropfindParser().parseQuota(body))
+            } else {
+                WebDavResult.Err(codeToError(response))
+            }
+        }
+    }
+
     fun authenticated(login: String, password: String, allowHttp: Boolean, scheme: AuthScheme = AuthScheme.Basic): WebDavClient {
         return authenticated(SavedConnection("", login, password, allowHttp, scheme))
     }
@@ -276,6 +293,16 @@ class WebDavClient(
                 <d:getlastmodified/>
                 <d:resourcetype/>
                 <d:getcontenttype/>
+              </d:prop>
+            </d:propfind>
+        """.trimIndent().toRequestBody(XML.toMediaType())
+
+        private val QUOTA_BODY = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <d:propfind xmlns:d="DAV:">
+              <d:prop>
+                <d:quota-available-bytes/>
+                <d:quota-used-bytes/>
               </d:prop>
             </d:propfind>
         """.trimIndent().toRequestBody(XML.toMediaType())

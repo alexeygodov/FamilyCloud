@@ -1,6 +1,7 @@
 package app.familycloud.ui.browser
 
 import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
@@ -22,23 +23,32 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -49,18 +59,24 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
@@ -68,6 +84,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -91,6 +108,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -101,7 +120,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import app.familycloud.R
@@ -109,7 +130,10 @@ import app.familycloud.data.webdav.FileKind
 import app.familycloud.data.webdav.RemoteEntry
 import app.familycloud.data.webdav.SortField
 import app.familycloud.data.webdav.SortOrder
+import app.familycloud.data.webdav.StorageQuota
 import app.familycloud.sync.TransferKeys
+import app.familycloud.ui.AppUpdateDialog
+import app.familycloud.ui.UpdateViewModel
 import app.familycloud.ui.components.EmptyState
 import app.familycloud.ui.components.ErrorState
 import app.familycloud.ui.components.FileGlyph
@@ -123,10 +147,14 @@ import app.familycloud.ui.components.glyphKind
 import app.familycloud.ui.components.GlyphKind
 import app.familycloud.ui.theme.Dimens
 import app.familycloud.ui.theme.FamilyCloudTheme
+import coil3.compose.SubcomposeAsyncImage
+import coil3.request.ImageRequest
 
 @Composable
 fun BrowserRoute(
     viewModel: BrowserViewModel,
+    hasBottomBar: Boolean,
+    showSyncAction: Boolean,
     onConnection: () -> Unit,
     onSync: () -> Unit,
     onChooseDestination: () -> Unit,
@@ -140,7 +168,10 @@ fun BrowserRoute(
     val canRetry by viewModel.messageCanRetry.collectAsStateWithLifecycle()
     val failure by viewModel.failure.collectAsStateWithLifecycle()
     val order by viewModel.sort.collectAsStateWithLifecycle()
+    val gridView by viewModel.gridView.collectAsStateWithLifecycle(false)
+    val quota by viewModel.quota.collectAsStateWithLifecycle()
     val download by viewModel.download.collectAsStateWithLifecycle()
+    val updateModel: UpdateViewModel = viewModel()
     val context = LocalContext.current
     val transfer = rememberWorkTransfer("uploads")
     val uploadLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -162,6 +193,7 @@ fun BrowserRoute(
         }
         watchedUpload = active
     }
+    AppUpdateDialog(updateModel)
     BrowserScreen(
         path = path,
         entries = entries,
@@ -170,20 +202,28 @@ fun BrowserRoute(
         messageCanRetry = canRetry,
         failure = failure,
         order = order,
+        gridView = gridView,
+        quota = quota,
         uploadLabel = transfer?.label,
         uploadFraction = transfer?.fraction,
         onCancelUpload = transfer?.onCancel,
         download = download,
+        hasBottomBar = hasBottomBar,
+        showSyncAction = showSyncAction,
         onOpen = viewModel::open,
         onUp = viewModel::up,
         onRefresh = { viewModel.refresh() },
         onConsumeMessage = viewModel::consumeMessage,
         onSort = viewModel::setSort,
+        onToggleGridView = viewModel::toggleGridView,
         previewUrl = viewModel::previewUrl,
         onStageTransfer = viewModel::stageTransfer,
         onCreateFolder = viewModel::createFolder,
         onRename = viewModel::rename,
         onDownload = viewModel::download,
+        onShare = { entry ->
+            viewModel.share(entry) { uri, mime -> tryShare(context, uri, mime) }
+        },
         onDeleteAll = viewModel::deleteAll,
         onDownloadAll = viewModel::downloadAll,
         onCancelDownload = viewModel::cancelDownload,
@@ -194,6 +234,7 @@ fun BrowserRoute(
         kindOfEntry = viewModel::kind,
         isNameValid = viewModel::isNameValid,
         onConnection = onConnection,
+        onCheckUpdate = updateModel::check,
         onSync = onSync,
         onChooseDestination = onChooseDestination,
         onOpenImage = onOpenImage,
@@ -211,20 +252,26 @@ fun BrowserScreen(
     messageCanRetry: Boolean,
     failure: String?,
     order: SortOrder,
+    gridView: Boolean,
+    quota: StorageQuota?,
     uploadLabel: String?,
     uploadFraction: Float?,
     onCancelUpload: (() -> Unit)?,
     download: ActiveDownload?,
+    hasBottomBar: Boolean,
+    showSyncAction: Boolean,
     onOpen: (String) -> Unit,
     onUp: () -> Unit,
     onRefresh: () -> Unit,
     onConsumeMessage: () -> Unit,
     onSort: (SortOrder) -> Unit,
+    onToggleGridView: (Boolean) -> Unit,
     previewUrl: (RemoteEntry) -> String?,
     onStageTransfer: (List<RemoteEntry>, Boolean) -> Unit,
     onCreateFolder: (String) -> Unit,
     onRename: (RemoteEntry, String) -> Unit,
     onDownload: (RemoteEntry) -> Unit,
+    onShare: (RemoteEntry) -> Unit,
     onDeleteAll: (List<RemoteEntry>) -> Unit,
     onDownloadAll: (List<RemoteEntry>) -> Unit,
     onCancelDownload: () -> Unit,
@@ -233,6 +280,7 @@ fun BrowserScreen(
     kindOfEntry: (RemoteEntry) -> FileKind,
     isNameValid: (String) -> Boolean,
     onConnection: () -> Unit,
+    onCheckUpdate: () -> Unit,
     onSync: () -> Unit,
     onChooseDestination: () -> Unit,
     onOpenImage: (String) -> Unit,
@@ -241,7 +289,12 @@ fun BrowserScreen(
     val snackbar = remember { SnackbarHostState() }
     val retryLabel = stringResource(R.string.retry)
     val listState = rememberLazyListState()
-    val fabExpanded by remember { derivedStateOf { listState.firstVisibleItemIndex == 0 } }
+    val gridState = rememberLazyGridState()
+    val fabExpanded by remember(gridView) {
+        derivedStateOf {
+            if (gridView) gridState.firstVisibleItemIndex == 0 else listState.firstVisibleItemIndex == 0
+        }
+    }
     var menuFor by remember { mutableStateOf<String?>(null) }
     var headerMenu by remember { mutableStateOf(false) }
     var sortSheet by rememberSaveable { mutableStateOf(false) }
@@ -274,6 +327,11 @@ fun BrowserScreen(
     }
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
+        contentWindowInsets = if (hasBottomBar) {
+            ScaffoldDefaults.contentWindowInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+        } else {
+            ScaffoldDefaults.contentWindowInsets
+        },
         topBar = {
             if (choosing) {
                 SelectionBar(
@@ -312,11 +370,19 @@ fun BrowserScreen(
                         }
                     },
                     actions = {
+                        IconButton(onClick = { onToggleGridView(!gridView) }) {
+                            Icon(
+                                if (gridView) Icons.AutoMirrored.Filled.ViewList else Icons.Filled.GridView,
+                                stringResource(if (gridView) R.string.view_list else R.string.view_grid),
+                            )
+                        }
                         IconButton(onClick = { sortSheet = true }) {
                             Icon(Icons.AutoMirrored.Filled.Sort, stringResource(R.string.sort))
                         }
-                        IconButton(onClick = onSync) {
-                            Icon(Icons.Filled.CloudSync, stringResource(R.string.sync_title))
+                        if (showSyncAction) {
+                            IconButton(onClick = onSync) {
+                                Icon(Icons.Filled.CloudSync, stringResource(R.string.sync_title))
+                            }
                         }
                         Box {
                             IconButton(onClick = { headerMenu = true }) {
@@ -332,6 +398,11 @@ fun BrowserScreen(
                                     text = { Text(stringResource(R.string.connection_title)) },
                                     leadingIcon = { Icon(Icons.Filled.Settings, null) },
                                     onClick = { headerMenu = false; onConnection() },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.update_button)) },
+                                    leadingIcon = { Icon(Icons.Filled.SystemUpdate, null) },
+                                    onClick = { headerMenu = false; onCheckUpdate() },
                                 )
                             }
                         }
@@ -368,17 +439,30 @@ fun BrowserScreen(
                 }
                 val activeDownload = download
                 if (activeDownload != null) {
-                    TransferBar(
-                        label = stringResource(
+                    val downloadLabel = if (activeDownload.opening) {
+                        stringResource(R.string.opening_file, activeDownload.name)
+                    } else {
+                        stringResource(
                             R.string.download_progress,
                             activeDownload.index,
                             activeDownload.total,
                             activeDownload.name,
-                        ),
-                        fraction = null,
+                        )
+                    }
+                    val downloadFraction = if (activeDownload.size > 0L) {
+                        (activeDownload.received.toFloat() / activeDownload.size.toFloat()).coerceIn(0f, 1f)
+                    } else {
+                        null
+                    }
+                    TransferBar(
+                        label = downloadLabel,
+                        fraction = downloadFraction,
                         uploading = false,
                         onCancel = onCancelDownload,
                     )
+                }
+                if (path.isEmpty() && quota != null) {
+                    StorageQuotaBar(quota)
                 }
                 Text(
                     sortCaption(order),
@@ -388,13 +472,80 @@ fun BrowserScreen(
                 )
                 when {
                     loading && entries.isEmpty() && failure == null -> LoadingList(Modifier.weight(1f))
-                    failure != null && entries.isEmpty() -> ErrorState(failure, onRefresh, Modifier.weight(1f))
-                    entries.isEmpty() -> EmptyState(
-                        icon = Icons.Filled.FolderOpen,
-                        title = stringResource(R.string.empty_folder),
-                        text = stringResource(R.string.empty_folder_hint),
+                    failure != null && entries.isEmpty() -> Box(
+                        Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        ErrorState(failure, onRefresh)
+                    }
+                    entries.isEmpty() -> Box(
+                        Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        EmptyState(
+                            icon = Icons.Filled.FolderOpen,
+                            title = stringResource(R.string.empty_folder),
+                            text = stringResource(R.string.empty_folder_hint),
+                        )
+                    }
+                    gridView -> LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 112.dp),
+                        state = gridState,
                         modifier = Modifier.weight(1f),
-                    )
+                        contentPadding = PaddingValues(
+                            start = Dimens.m,
+                            top = Dimens.s,
+                            end = Dimens.m,
+                            bottom = Dimens.fabClearance,
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(Dimens.s),
+                        verticalArrangement = Arrangement.spacedBy(Dimens.s),
+                    ) {
+                        items(entries, key = { it.relativePath }) { entry ->
+                            FileGridTile(
+                                entry = entry,
+                                marked = entry.relativePath in selected,
+                                choosing = choosing,
+                                menuOpen = menuFor == entry.relativePath,
+                                preview = previewUrl(entry),
+                                onClick = {
+                                    if (choosing) {
+                                        selected = toggle(selected, entry.relativePath)
+                                    } else if (entry.isFolder) {
+                                        val folder = if (entry.relativePath.endsWith("/")) {
+                                            entry.relativePath
+                                        } else {
+                                            "${entry.relativePath}/"
+                                        }
+                                        onOpen(folder)
+                                    } else {
+                                        openEntry(entry, kindOfEntry, onOpenImage, onOpenVideo, onOpenExternal)
+                                    }
+                                },
+                                onLongClick = { selected = toggle(selected, entry.relativePath) },
+                                onMenu = { menuFor = entry.relativePath },
+                                onDismissMenu = { menuFor = null },
+                                onOpenItem = {
+                                    menuFor = null
+                                    openEntry(entry, kindOfEntry, onOpenImage, onOpenVideo, onOpenExternal)
+                                },
+                                onDownload = { menuFor = null; onDownload(entry) },
+                                onShare = { menuFor = null; onShare(entry) },
+                                onRename = { menuFor = null; renamePath = entry.relativePath },
+                                onMove = {
+                                    onStageTransfer(listOf(entry), false)
+                                    menuFor = null
+                                    onChooseDestination()
+                                },
+                                onCopy = {
+                                    onStageTransfer(listOf(entry), true)
+                                    menuFor = null
+                                    onChooseDestination()
+                                },
+                                onDelete = { menuFor = null; deletePaths = listOf(entry.relativePath) },
+                            )
+                        }
+                    }
                     else -> LazyColumn(
                         state = listState,
                         modifier = Modifier.weight(1f),
@@ -429,6 +580,7 @@ fun BrowserScreen(
                                     openEntry(entry, kindOfEntry, onOpenImage, onOpenVideo, onOpenExternal)
                                 },
                                 onDownload = { menuFor = null; onDownload(entry) },
+                                onShare = { menuFor = null; onShare(entry) },
                                 onRename = { menuFor = null; renamePath = entry.relativePath },
                                 onMove = {
                                     onStageTransfer(listOf(entry), false)
@@ -459,11 +611,13 @@ fun BrowserScreen(
                 ListItem(
                     headlineContent = { Text(stringResource(R.string.upload_files)) },
                     leadingContent = { Icon(Icons.Filled.Upload, null) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     modifier = Modifier.clickable { addSheet = false; onUpload() },
                 )
                 ListItem(
                     headlineContent = { Text(stringResource(R.string.new_folder)) },
                     leadingContent = { Icon(Icons.Filled.CreateNewFolder, null) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     modifier = Modifier.clickable { addSheet = false; newFolder = true },
                 )
             }
@@ -580,7 +734,10 @@ private fun SelectionBar(
 
 @Composable
 private fun SortSheet(order: SortOrder, onSort: (SortOrder) -> Unit) {
-    Column(Modifier.padding(Dimens.l), verticalArrangement = Arrangement.spacedBy(Dimens.s)) {
+    Column(
+        Modifier.verticalScroll(rememberScrollState()).padding(Dimens.l),
+        verticalArrangement = Arrangement.spacedBy(Dimens.s),
+    ) {
         Text(stringResource(R.string.sort), style = MaterialTheme.typography.titleMedium)
         SortField.entries.forEach { field ->
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable {
@@ -624,6 +781,7 @@ private fun FileRow(
     onDismissMenu: () -> Unit,
     onOpenItem: () -> Unit,
     onDownload: () -> Unit,
+    onShare: () -> Unit,
     onRename: () -> Unit,
     onMove: () -> Unit,
     onCopy: () -> Unit,
@@ -664,39 +822,18 @@ private fun FileRow(
                     IconButton(onClick = onMenu) {
                         Icon(Icons.Filled.MoreVert, stringResource(R.string.more_actions))
                     }
-                    DropdownMenu(expanded = menuOpen, onDismissRequest = onDismissMenu) {
-                        if (!entry.isFolder) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.open)) },
-                                onClick = onOpenItem,
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.download)) },
-                                leadingIcon = { Icon(Icons.Filled.Download, null) },
-                                onClick = onDownload,
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.rename)) },
-                            leadingIcon = { Icon(Icons.Filled.DriveFileRenameOutline, null) },
-                            onClick = onRename,
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.move)) },
-                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.DriveFileMove, null) },
-                            onClick = onMove,
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.copy)) },
-                            leadingIcon = { Icon(Icons.Filled.ContentCopy, null) },
-                            onClick = onCopy,
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.delete)) },
-                            leadingIcon = { Icon(Icons.Filled.Delete, null) },
-                            onClick = onDelete,
-                        )
-                    }
+                    EntryContextMenu(
+                        isFolder = entry.isFolder,
+                        expanded = menuOpen,
+                        onDismiss = onDismissMenu,
+                        onOpenItem = onOpenItem,
+                        onDownload = onDownload,
+                        onShare = onShare,
+                        onRename = onRename,
+                        onMove = onMove,
+                        onCopy = onCopy,
+                        onDelete = onDelete,
+                    )
                 }
             }
         },
@@ -708,6 +845,179 @@ private fun FileRow(
             }
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
     )
+}
+
+@Composable
+private fun StorageQuotaBar(quota: StorageQuota) {
+    val total = quota.totalBytes
+    val text = if (total != null && total > 0L) {
+        stringResource(R.string.storage_free_of, formatByteSize(quota.availableBytes), formatByteSize(total))
+    } else {
+        stringResource(R.string.storage_free, formatByteSize(quota.availableBytes))
+    }
+    Column(Modifier.fillMaxWidth().padding(horizontal = Dimens.l, vertical = Dimens.xs)) {
+        Text(
+            text,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        val used = quota.usedBytes
+        if (used != null && total != null && total > 0L) {
+            LinearProgressIndicator(
+                progress = { (used.toFloat() / total.toFloat()).coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth().padding(top = Dimens.xs),
+            )
+        }
+    }
+}
+
+@Composable
+private fun FileGridTile(
+    entry: RemoteEntry,
+    marked: Boolean,
+    choosing: Boolean,
+    menuOpen: Boolean,
+    preview: String?,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onMenu: () -> Unit,
+    onDismissMenu: () -> Unit,
+    onOpenItem: () -> Unit,
+    onDownload: () -> Unit,
+    onShare: () -> Unit,
+    onRename: () -> Unit,
+    onMove: () -> Unit,
+    onCopy: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val spoken = rowDescription(entry)
+    val container = if (marked) {
+        MaterialTheme.colorScheme.secondaryContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    Card(
+        colors = CardDefaults.cardColors(containerColor = container),
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) {
+                contentDescription = spoken
+                if (choosing) selected = marked
+            }
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (!entry.isFolder && glyphKind(entry.name, false) == GlyphKind.Image && preview != null) {
+                SubcomposeAsyncImage(
+                    model = ImageRequest.Builder(LocalContext.current).data(preview).size(384, 384).build(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                    loading = { FileGlyph(entry.name, false, contentDescription = null) },
+                    error = { FileGlyph(entry.name, false, contentDescription = null) },
+                )
+            } else {
+                FileGlyph(entry.name, entry.isFolder, contentDescription = null)
+            }
+            if (choosing) {
+                Box(Modifier.align(Alignment.TopStart).padding(Dimens.s)) {
+                    SelectionMark(marked)
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = Dimens.s, top = Dimens.xs, bottom = Dimens.xs),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                entry.label,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.MiddleEllipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (!choosing) {
+                Box {
+                    IconButton(onClick = onMenu, modifier = Modifier.size(40.dp)) {
+                        Icon(Icons.Filled.MoreVert, stringResource(R.string.more_actions))
+                    }
+                    EntryContextMenu(
+                        isFolder = entry.isFolder,
+                        expanded = menuOpen,
+                        onDismiss = onDismissMenu,
+                        onOpenItem = onOpenItem,
+                        onDownload = onDownload,
+                        onShare = onShare,
+                        onRename = onRename,
+                        onMove = onMove,
+                        onCopy = onCopy,
+                        onDelete = onDelete,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EntryContextMenu(
+    isFolder: Boolean,
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    onOpenItem: () -> Unit,
+    onDownload: () -> Unit,
+    onShare: () -> Unit,
+    onRename: () -> Unit,
+    onMove: () -> Unit,
+    onCopy: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        if (!isFolder) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.open)) },
+                onClick = onOpenItem,
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.download)) },
+                leadingIcon = { Icon(Icons.Filled.Download, null) },
+                onClick = onDownload,
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.share)) },
+                leadingIcon = { Icon(Icons.Filled.Share, null) },
+                onClick = onShare,
+            )
+        }
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.rename)) },
+            leadingIcon = { Icon(Icons.Filled.DriveFileRenameOutline, null) },
+            onClick = onRename,
+        )
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.move)) },
+            leadingIcon = { Icon(Icons.AutoMirrored.Filled.DriveFileMove, null) },
+            onClick = onMove,
+        )
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.copy)) },
+            leadingIcon = { Icon(Icons.Filled.ContentCopy, null) },
+            onClick = onCopy,
+        )
+        DropdownMenuItem(
+            text = { Text(stringResource(R.string.delete)) },
+            leadingIcon = { Icon(Icons.Filled.Delete, null) },
+            onClick = onDelete,
+        )
+    }
 }
 
 @Composable
@@ -740,7 +1050,9 @@ private fun NameDialog(
 ) {
     val dot = initial.lastIndexOf('.')
     val end = if (selectName && dot > 0) dot else initial.length
-    var value by remember { mutableStateOf(TextFieldValue(initial, TextRange(0, end))) }
+    var value by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(initial, TextRange(0, end)))
+    }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
     val valid = isNameValid(value.text)
@@ -872,6 +1184,19 @@ private fun tryView(context: Context, uri: Uri, mime: String): Boolean = try {
     false
 }
 
+private fun tryShare(context: Context, uri: Uri, mime: String): Boolean = try {
+    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+        type = mime
+        putExtra(Intent.EXTRA_STREAM, uri)
+        clipData = ClipData.newRawUri(null, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(Intent.createChooser(shareIntent, null))
+    true
+} catch (_: ActivityNotFoundException) {
+    false
+}
+
 @Preview(name = "Light")
 @Preview(name = "Dark", uiMode = Configuration.UI_MODE_NIGHT_YES)
 @Composable
@@ -888,20 +1213,26 @@ private fun BrowserListPreview() {
             messageCanRetry = false,
             failure = null,
             order = SortOrder(SortField.Date, ascending = false),
+            gridView = false,
+            quota = null,
             uploadLabel = null,
             uploadFraction = null,
             onCancelUpload = null,
             download = null,
+            hasBottomBar = false,
+            showSyncAction = true,
             onOpen = {},
             onUp = {},
             onRefresh = {},
             onConsumeMessage = {},
             onSort = {},
+            onToggleGridView = {},
             previewUrl = { null },
             onStageTransfer = { _, _ -> },
             onCreateFolder = {},
             onRename = { _, _ -> },
             onDownload = {},
+            onShare = {},
             onDeleteAll = {},
             onDownloadAll = {},
             onCancelDownload = {},
@@ -910,6 +1241,7 @@ private fun BrowserListPreview() {
             kindOfEntry = { FileKind.Other },
             isNameValid = { it.isNotBlank() },
             onConnection = {},
+            onCheckUpdate = {},
             onSync = {},
             onChooseDestination = {},
             onOpenImage = {},

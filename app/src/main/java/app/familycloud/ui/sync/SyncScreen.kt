@@ -18,8 +18,10 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -29,11 +31,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Photo
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -50,7 +54,9 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -73,19 +79,24 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
 import app.familycloud.R
 import app.familycloud.data.db.SyncPairEntity
 import app.familycloud.sync.LocalAlbum
+import app.familycloud.sync.SyncScheduler
 import app.familycloud.ui.components.EmptyState
 import app.familycloud.ui.components.LoadingList
 import app.familycloud.ui.components.Notice
 import app.familycloud.ui.components.NoticeTone
 import app.familycloud.ui.components.TransferBarState
-import app.familycloud.ui.components.rememberWorkTransfer
+import app.familycloud.ui.components.rememberTaggedWorkTransfer
+import app.familycloud.ui.formatByteSize
 import app.familycloud.ui.formatEpoch
 import app.familycloud.ui.theme.Dimens
 import coil3.compose.AsyncImage
@@ -96,16 +107,29 @@ enum class SyncBanner { Done, Running, WaitWifi, WaitCharge, Failed }
 @Composable
 fun SyncRoute(
     viewModel: SyncViewModel,
+    hasBottomBar: Boolean,
+    showBack: Boolean,
     onBack: () -> Unit,
     onPickFolder: () -> Unit,
+    onOpenRemoteFolder: (String) -> Unit,
 ) {
     val rows by viewModel.rows.collectAsStateWithLifecycle()
     val albums by viewModel.albums.collectAsStateWithLifecycle()
     val albumsLoading by viewModel.albumsLoading.collectAsStateWithLifecycle()
     val draft by viewModel.draft.collectAsStateWithLifecycle()
     val dismissed by viewModel.dismissed.collectAsStateWithLifecycle(emptySet())
-    val transfer = rememberWorkTransfer("sync-now")
+    val transfer = rememberTaggedWorkTransfer(SyncScheduler.TAG_SYNC)
     val context = LocalContext.current
+    val workManager = remember { WorkManager.getInstance(context) }
+    val syncWorks by workManager.getWorkInfosByTagFlow(SyncScheduler.TAG_SYNC).collectAsStateWithLifecycle(emptyList())
+    var watchedSync by remember { mutableStateOf(false) }
+    LaunchedEffect(syncWorks) {
+        val active = syncWorks.any { it.state == WorkInfo.State.RUNNING }
+        if (watchedSync && !active) {
+            viewModel.reload()
+        }
+        watchedSync = active
+    }
     var showAlbums by rememberSaveable { mutableStateOf(false) }
     var explain by rememberSaveable { mutableStateOf(false) }
     var resumeTick by remember { mutableIntStateOf(0) }
@@ -168,9 +192,13 @@ fun SyncRoute(
         batteryOptimized = batteryOptimized,
         banner = banner,
         transfer = transfer,
+        hasBottomBar = hasBottomBar,
+        showBack = showBack,
         onBack = onBack,
         onSyncNow = viewModel::syncNow,
-        onCancelSync = viewModel::cancelSync,
+        onCancelSync = {
+            transfer?.onCancel?.invoke() ?: viewModel.cancelSync()
+        },
         onAddAlbum = {
             if (imagesGranted) {
                 showAlbums = true
@@ -196,6 +224,7 @@ fun SyncRoute(
             viewModel.beginEdit(pair)
             onPickFolder()
         },
+        onOpenRemoteFolder = onOpenRemoteFolder,
         onConfirmDraft = viewModel::confirmDraft,
         onCancelDraft = viewModel::cancelDraft,
         onDismissNotice = viewModel::dismissNotice,
@@ -242,6 +271,8 @@ fun SyncScreen(
     batteryOptimized: Boolean,
     banner: SyncBanner,
     transfer: TransferBarState?,
+    hasBottomBar: Boolean,
+    showBack: Boolean,
     onBack: () -> Unit,
     onSyncNow: () -> Unit,
     onCancelSync: () -> Unit,
@@ -254,6 +285,7 @@ fun SyncScreen(
     onOnlyNew: (SyncPairEntity, Boolean) -> Unit,
     onDelete: (Long) -> Unit,
     onChangeFolder: (SyncPairEntity) -> Unit,
+    onOpenRemoteFolder: (String) -> Unit,
     onConfirmDraft: (Boolean, Boolean, Boolean, Boolean, Boolean) -> Unit,
     onCancelDraft: () -> Unit,
     onDismissNotice: (String) -> Unit,
@@ -264,17 +296,24 @@ fun SyncScreen(
     var removing by remember { mutableStateOf<SyncPairEntity?>(null) }
     var moreNotices by rememberSaveable { mutableStateOf(false) }
     val notices = buildNotices(
-        imagesGranted, partial, batteryOptimized, locationMissing, dismissed, moreNotices,
+        imagesGranted, partial, batteryOptimized, locationMissing, dismissed,
         onOpenSettings, onBatterySettings, onDismissNotice,
     )
     val usedBuckets = rows.map { it.pair.bucketId }.toSet()
     Scaffold(
+        contentWindowInsets = if (hasBottomBar) {
+            ScaffoldDefaults.contentWindowInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+        } else {
+            ScaffoldDefaults.contentWindowInsets
+        },
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.sync_title)) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back))
+                    if (showBack) {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back))
+                        }
                     }
                 },
                 actions = {
@@ -326,7 +365,9 @@ fun SyncScreen(
                 }
             }
             items(rows, key = { it.pair.id }) { row ->
-                PairCard(row, onUpdate, onOnlyNew, onChangeFolder) { removing = row.pair }
+                PairCard(row, onUpdate, onOnlyNew, onChangeFolder, onOpenRemoteFolder, onRetry) {
+                    removing = row.pair
+                }
             }
         }
     }
@@ -394,7 +435,6 @@ private fun buildNotices(
     batteryOptimized: Boolean,
     locationMissing: Boolean,
     dismissed: Set<String>,
-    expanded: Boolean,
     onOpenSettings: () -> Unit,
     onBatterySettings: () -> Unit,
     onDismissNotice: (String) -> Unit,
@@ -409,13 +449,11 @@ private fun buildNotices(
     if (partial) {
         items += SyncNotice("partial", NoticeTone.Warning, stringResource(R.string.sync_partial), null, null, null)
     }
-    if (batteryOptimized && ("battery" !in dismissed || expanded)) {
-        if ("battery" !in dismissed) {
-            items += SyncNotice(
-                "battery", NoticeTone.Warning, stringResource(R.string.sync_battery),
-                stringResource(R.string.sync_battery_action), onBatterySettings, { onDismissNotice("battery") },
-            )
-        }
+    if (batteryOptimized && "battery" !in dismissed) {
+        items += SyncNotice(
+            "battery", NoticeTone.Warning, stringResource(R.string.sync_battery),
+            stringResource(R.string.sync_battery_action), onBatterySettings, { onDismissNotice("battery") },
+        )
     }
     if (locationMissing && "location" !in dismissed) {
         items += SyncNotice(
@@ -435,7 +473,10 @@ private fun StatusCard(
     onCancel: () -> Unit,
 ) {
     val last = rows.mapNotNull { it.pair.lastSyncEpochMs }.maxOrNull()
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    ) {
         Column(Modifier.padding(Dimens.l), verticalArrangement = Arrangement.spacedBy(Dimens.s)) {
             when (banner) {
                 SyncBanner.Running -> {
@@ -480,6 +521,8 @@ private fun PairCard(
     onUpdate: (SyncPairEntity) -> Unit,
     onOnlyNew: (SyncPairEntity, Boolean) -> Unit,
     onChangeFolder: (SyncPairEntity) -> Unit,
+    onOpenRemoteFolder: (String) -> Unit,
+    onRetry: () -> Unit,
     onRemove: () -> Unit,
 ) {
     val pair = row.pair
@@ -493,14 +536,27 @@ private fun PairCard(
         CompositionLocalProvider(LocalContentColor provides content) {
             Column(Modifier.padding(Dimens.m), verticalArrangement = Arrangement.spacedBy(Dimens.s)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.Photo, contentDescription = null, modifier = Modifier.size(Dimens.preview))
+                    AlbumCover(row.coverUri, size = Dimens.preview)
                     Column(Modifier.weight(1f).padding(horizontal = Dimens.m)) {
                         Text(pair.albumName, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Filled.Folder, contentDescription = null, modifier = Modifier.size(Dimens.m))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(Dimens.xs),
+                            modifier = Modifier
+                                .clip(MaterialTheme.shapes.extraSmall)
+                                .clickable { onOpenRemoteFolder(pair.remoteFolder) }
+                                .padding(vertical = Dimens.xs),
+                        ) {
+                            Icon(
+                                Icons.Filled.Folder,
+                                contentDescription = null,
+                                modifier = Modifier.size(Dimens.m),
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
                             Text(
                                 pair.remoteFolder,
                                 style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -525,10 +581,15 @@ private fun PairCard(
                     }
                 }
                 val last = pair.lastSyncEpochMs?.let { formatEpoch(it) } ?: stringResource(R.string.sync_never)
-                Text(stringResource(R.string.sync_pair_status, row.pending, last))
+                val statusText = if (row.pending > 0 && row.pendingBytes > 0L) {
+                    stringResource(R.string.sync_pair_status_size, row.pending, formatByteSize(row.pendingBytes), last)
+                } else {
+                    stringResource(R.string.sync_pair_status, row.pending, last)
+                }
+                Text(statusText)
                 if (pair.lastError != null) {
                     Text(failureLabel(pair.lastError), color = MaterialTheme.colorScheme.error)
-                    TextButton(onClick = { onUpdate(pair) }) { Text(stringResource(R.string.retry)) }
+                    TextButton(onClick = onRetry) { Text(stringResource(R.string.retry)) }
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(Dimens.s)) {
                     FilterChip(
@@ -567,6 +628,25 @@ private fun PairCard(
     }
 }
 
+internal fun filterAndSortAlbums(
+    albums: List<LocalAlbum>,
+    query: String,
+    byCount: Boolean,
+): List<LocalAlbum> {
+    val needle = query.trim()
+    val filtered = if (needle.isEmpty()) {
+        albums
+    } else {
+        albums.filter { it.name.contains(needle, ignoreCase = true) }
+    }
+    val comparator = if (byCount) {
+        compareByDescending<LocalAlbum> { it.count }.thenBy { it.name.lowercase() }
+    } else {
+        compareBy<LocalAlbum> { it.name.lowercase() }
+    }
+    return filtered.sortedWith(comparator)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AlbumPickerSheet(
@@ -579,6 +659,11 @@ private fun AlbumPickerSheet(
     onOpenSettings: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var query by rememberSaveable { mutableStateOf("") }
+    var sortByCount by rememberSaveable { mutableStateOf(true) }
+    val visibleAlbums = remember(albums, query, sortByCount) {
+        filterAndSortAlbums(albums, query, sortByCount)
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -613,17 +698,62 @@ private fun AlbumPickerSheet(
                 }
             }
             else -> {
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
-                    contentPadding = PaddingValues(bottom = Dimens.xl),
+                if (albums.size > 6 || query.isNotEmpty()) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = { Text(stringResource(R.string.sync_search_albums)) },
+                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                        trailingIcon = if (query.isNotEmpty()) {
+                            {
+                                IconButton(onClick = { query = "" }) {
+                                    Icon(Icons.Filled.Close, stringResource(R.string.clear_selection))
+                                }
+                            }
+                        } else {
+                            null
+                        },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = Dimens.l, vertical = Dimens.xs),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = Dimens.l, vertical = Dimens.xs),
+                    horizontalArrangement = Arrangement.spacedBy(Dimens.s),
                 ) {
-                    items(albums, key = { it.bucketId }) { album ->
-                        val added = album.bucketId in usedBuckets
-                        AlbumRow(
-                            album = album,
-                            added = added,
-                            onClick = { onPickAlbum(album) },
-                        )
+                    FilterChip(
+                        selected = sortByCount,
+                        onClick = { sortByCount = true },
+                        label = { Text(stringResource(R.string.sync_sort_count)) },
+                    )
+                    FilterChip(
+                        selected = !sortByCount,
+                        onClick = { sortByCount = false },
+                        label = { Text(stringResource(R.string.sync_sort_name)) },
+                    )
+                }
+                if (visibleAlbums.isEmpty()) {
+                    Text(
+                        stringResource(R.string.sync_no_matching_albums),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = Dimens.l, vertical = Dimens.l),
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                        contentPadding = PaddingValues(bottom = Dimens.xl),
+                    ) {
+                        items(visibleAlbums, key = { it.bucketId }) { album ->
+                            val added = album.bucketId in usedBuckets
+                            AlbumRow(
+                                album = album,
+                                added = added,
+                                onClick = { onPickAlbum(album) },
+                            )
+                        }
                     }
                 }
             }
@@ -683,11 +813,11 @@ private fun AlbumRow(
 }
 
 @Composable
-private fun AlbumCover(coverUri: Uri?) {
+private fun AlbumCover(coverUri: Uri?, size: Dp = Dimens.previewLarge) {
     var failed by remember(coverUri) { mutableStateOf(false) }
     Box(
         modifier = Modifier
-            .size(Dimens.previewLarge)
+            .size(size)
             .clip(MaterialTheme.shapes.small)
             .background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center,

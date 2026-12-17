@@ -1,10 +1,11 @@
 package app.familycloud.ui.browser
 
-enum class PickMode { Move, Copy, Album }
+enum class PickMode { Move, Copy, Album, Upload }
 
 fun parsePickMode(value: String): PickMode = when (value) {
     "copy" -> PickMode.Copy
     "album" -> PickMode.Album
+    "upload" -> PickMode.Upload
     else -> PickMode.Move
 }
 

@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -71,35 +73,48 @@ fun ConnectionRoute(
     val busy by viewModel.busy.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
     val attemptedUrl by viewModel.attemptedUrl.collectAsStateWithLifecycle()
+    val url by viewModel.url.collectAsStateWithLifecycle()
+    val login by viewModel.login.collectAsStateWithLifecycle()
+    val password by viewModel.password.collectAsStateWithLifecycle()
+    val allowHttp by viewModel.allowHttp.collectAsStateWithLifecycle()
     ConnectionScreen(
+        url = url,
+        login = login,
+        password = password,
+        allowHttp = allowHttp,
         saved = saved,
         busy = busy,
         error = error,
         attemptedUrl = attemptedUrl,
         showBack = showBack,
         onBack = onBack,
-        onSubmit = { url, login, password, allowHttp ->
-            viewModel.submit(url, login, password, allowHttp, onConnected)
-        },
+        onUrlChange = viewModel::onUrlChange,
+        onLoginChange = viewModel::onLoginChange,
+        onPasswordChange = viewModel::onPasswordChange,
+        onAllowHttpChange = viewModel::onAllowHttpChange,
+        onSubmit = { viewModel.submit(onConnected) },
     )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ConnectionScreen(
+    url: String,
+    login: String,
+    password: String,
+    allowHttp: Boolean,
     saved: SavedConnection?,
     busy: Boolean,
     error: String?,
     attemptedUrl: String?,
     showBack: Boolean,
     onBack: () -> Unit,
-    onSubmit: (url: String, login: String, password: String, allowHttp: Boolean) -> Unit,
+    onUrlChange: (String) -> Unit,
+    onLoginChange: (String) -> Unit,
+    onPasswordChange: (String) -> Unit,
+    onAllowHttpChange: (Boolean) -> Unit,
+    onSubmit: () -> Unit,
 ) {
-    val initial = remember { saved }
-    var url by rememberSaveable { mutableStateOf(initial?.baseUrl ?: "https://") }
-    var login by rememberSaveable { mutableStateOf(initial?.login ?: "") }
-    var password by remember { mutableStateOf(initial?.password ?: "") }
-    var allowHttp by rememberSaveable { mutableStateOf(initial?.allowHttp ?: false) }
     var showPassword by rememberSaveable { mutableStateOf(false) }
     var details by rememberSaveable { mutableStateOf(false) }
     val loginFocus = remember { FocusRequester() }
@@ -128,12 +143,19 @@ fun ConnectionScreen(
             )
         },
         bottomBar = {
-            Column(Modifier.padding(Dimens.l), verticalArrangement = Arrangement.spacedBy(Dimens.s)) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(Dimens.l),
+                verticalArrangement = Arrangement.spacedBy(Dimens.s),
+            ) {
                 if (error != null) {
                     Notice(tone = NoticeTone.Error, text = error)
                 }
                 Button(
-                    onClick = { onSubmit(url, login, password, allowHttp) },
+                    onClick = onSubmit,
                     enabled = canSubmit,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -183,7 +205,7 @@ fun ConnectionScreen(
             }
             OutlinedTextField(
                 value = url,
-                onValueChange = { url = it },
+                onValueChange = onUrlChange,
                 enabled = !busy,
                 label = { Text(stringResource(R.string.connection_url)) },
                 placeholder = { Text(stringResource(R.string.connection_url_placeholder)) },
@@ -200,7 +222,7 @@ fun ConnectionScreen(
             )
             OutlinedTextField(
                 value = login,
-                onValueChange = { login = it },
+                onValueChange = onLoginChange,
                 enabled = !busy,
                 label = { Text(stringResource(R.string.connection_login)) },
                 supportingText = { Text(stringResource(R.string.login_case)) },
@@ -217,7 +239,7 @@ fun ConnectionScreen(
             )
             OutlinedTextField(
                 value = password,
-                onValueChange = { password = it },
+                onValueChange = onPasswordChange,
                 enabled = !busy,
                 label = { Text(stringResource(R.string.connection_password)) },
                 supportingText = if (spaceInPassword) {
@@ -245,7 +267,7 @@ fun ConnectionScreen(
                     imeAction = ImeAction.Done,
                 ),
                 keyboardActions = KeyboardActions(onDone = {
-                    if (canSubmit) onSubmit(url, login, password, allowHttp)
+                    if (canSubmit) onSubmit()
                 }),
             )
             Row(
@@ -254,7 +276,7 @@ fun ConnectionScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(stringResource(R.string.connection_http), modifier = Modifier.weight(1f))
-                Switch(checked = allowHttp, onCheckedChange = { allowHttp = it }, enabled = !busy)
+                Switch(checked = allowHttp, onCheckedChange = onAllowHttpChange, enabled = !busy)
             }
             if (insecure) {
                 Notice(tone = NoticeTone.Warning, text = stringResource(R.string.connection_http_hint))

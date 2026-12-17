@@ -31,6 +31,7 @@ fun formatByteSize(bytes: Long): String {
         stringResource(R.string.unit_kb),
         stringResource(R.string.unit_mb),
         stringResource(R.string.unit_gb),
+        stringResource(R.string.unit_tb),
     )
     var value = bytes.toDouble()
     var unit = units.first()

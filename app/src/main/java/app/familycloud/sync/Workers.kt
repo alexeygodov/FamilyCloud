@@ -79,7 +79,10 @@ class SyncWorker(
         )
         if (cancellable) {
             if (failure == null) {
-                finishNotification(applicationContext, success = true, count = last.total.coerceAtLeast(last.done), reason = null)
+                val uploaded = last.done
+                if (uploaded > 0) {
+                    finishNotification(applicationContext, success = true, count = uploaded, reason = null)
+                }
             } else if (!failure.retryable) {
                 finishNotification(applicationContext, success = false, count = 0, reason = failureReason(applicationContext, failure))
             }
@@ -178,6 +181,8 @@ class MediaWatchWorker(
 }
 
 object SyncScheduler {
+    const val TAG_SYNC = "sync"
+
     fun refresh(context: Context, pairs: List<SyncPairEntity>) {
         val manager = WorkManager.getInstance(context)
         pairs.forEach { pair ->
@@ -194,6 +199,7 @@ object SyncScheduler {
                 .setConstraints(constraints)
                 .setInputData(workDataOf(SyncWorker.PAIR to pair.id, SyncWorker.BYPASS to false))
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+                .addTag(TAG_SYNC)
                 .build()
             manager.enqueueUniquePeriodicWork(name, ExistingPeriodicWorkPolicy.UPDATE, request)
         }
@@ -209,6 +215,7 @@ object SyncScheduler {
             .build()
         val request = OneTimeWorkRequestBuilder<MediaWatchWorker>()
             .setConstraints(constraints)
+            .addTag(TAG_SYNC)
             .build()
         WorkManager.getInstance(context).enqueueUniqueWork("media-watch", policy, request)
     }
@@ -218,6 +225,7 @@ object SyncScheduler {
             .setInputData(workDataOf(SyncWorker.BYPASS to true))
             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+            .addTag(TAG_SYNC)
             .build()
         WorkManager.getInstance(context).enqueueUniqueWork("sync-now", ExistingWorkPolicy.REPLACE, request)
     }
@@ -334,7 +342,7 @@ internal fun finishNotification(context: Context, success: Boolean, count: Int, 
     )
     manager.createNotificationChannel(channel)
     val text = if (success) {
-        context.getString(R.string.sync_done_count, count)
+        context.resources.getQuantityString(R.plurals.sync_done_count, count, count)
     } else {
         context.getString(R.string.sync_stopped, reason.orEmpty())
     }

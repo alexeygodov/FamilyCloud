@@ -43,6 +43,21 @@ fun rememberWorkTransfer(uniqueName: String): TransferBarState? {
     val infos by manager.getWorkInfosForUniqueWorkFlow(uniqueName)
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val info = infos.firstOrNull { it.state == WorkInfo.State.RUNNING } ?: return null
+    return workInfoToTransferState(info) { manager.cancelUniqueWork(uniqueName) }
+}
+
+@Composable
+fun rememberTaggedWorkTransfer(tag: String): TransferBarState? {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val manager = androidx.compose.runtime.remember(tag) { WorkManager.getInstance(context) }
+    val infos by manager.getWorkInfosByTagFlow(tag)
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val info = infos.firstOrNull { it.state == WorkInfo.State.RUNNING } ?: return null
+    return workInfoToTransferState(info) { manager.cancelWorkById(info.id) }
+}
+
+@Composable
+private fun workInfoToTransferState(info: WorkInfo, onCancel: () -> Unit): TransferBarState {
     val done = info.progress.getInt(TransferKeys.DONE, 0)
     val total = info.progress.getInt(TransferKeys.TOTAL, 0)
     val sent = info.progress.getLong(TransferKeys.SENT, 0L)
@@ -63,7 +78,7 @@ fun rememberWorkTransfer(uniqueName: String): TransferBarState? {
         label = label,
         fraction = fraction,
         uploading = true,
-        onCancel = { manager.cancelUniqueWork(uniqueName) },
+        onCancel = onCancel,
     )
 }
 

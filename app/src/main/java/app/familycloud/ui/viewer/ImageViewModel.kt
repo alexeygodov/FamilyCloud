@@ -1,6 +1,7 @@
 package app.familycloud.ui.viewer
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
@@ -27,6 +28,7 @@ class ImageViewModel(
     val path: String = decodeNav(savedState.get<String>("path").orEmpty())
     val images = MutableStateFlow(listOf(ViewerPhoto(path, 0L, null)))
     val ready = MutableStateFlow(false)
+    val busy = MutableStateFlow(false)
     val message = MutableStateFlow<String?>(null)
 
     init {
@@ -56,21 +58,45 @@ class ImageViewModel(
     }
 
     fun download(relative: String) {
+        if (busy.value) return
         viewModelScope.launch {
             val url = container.repository.fileUrl(relative) ?: return@launch
             val name = container.urls.fileName(relative)
-            message.value = when (val result = container.localFiles.saveToDownloads(url, name)) {
-                is WebDavResult.Ok -> getApplication<Application>().getString(R.string.downloaded)
-                is WebDavResult.Err -> errorText(getApplication(), result.error)
+            busy.value = true
+            try {
+                message.value = when (val result = container.localFiles.saveToDownloads(url, name)) {
+                    is WebDavResult.Ok -> getApplication<Application>().getString(R.string.downloaded)
+                    is WebDavResult.Err -> errorText(getApplication(), result.error)
+                }
+            } finally {
+                busy.value = false
             }
         }
     }
 
-    fun delete(relative: String, onExit: () -> Unit) {
+    fun share(relative: String, onReady: (Uri, String) -> Unit) {
+        if (busy.value) return
+        viewModelScope.launch {
+            val url = container.repository.fileUrl(relative) ?: return@launch
+            val name = container.urls.fileName(relative)
+            busy.value = true
+            try {
+                when (val result = container.localFiles.cacheForView(url, name)) {
+                    is WebDavResult.Err -> message.value = errorText(getApplication(), result.error)
+                    is WebDavResult.Ok -> onReady(result.value, container.localFiles.mimeOf(name))
+                }
+            } finally {
+                busy.value = false
+            }
+        }
+    }
+
+    fun delete(relative: String, onDeleted: () -> Unit, onExit: () -> Unit) {
         viewModelScope.launch {
             when (val result = container.repository.delete(relative)) {
                 is WebDavResult.Err -> message.value = errorText(getApplication(), result.error)
                 is WebDavResult.Ok -> {
+                    onDeleted()
                     val next = images.value.filter { it.path != relative }
                     if (next.isEmpty()) onExit() else images.value = next
                 }

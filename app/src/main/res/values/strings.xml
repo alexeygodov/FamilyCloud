@@ -108,6 +108,7 @@
     <string name="unit_kb">КБ</string>
     <string name="unit_mb">МБ</string>
     <string name="unit_gb">ГБ</string>
+    <string name="unit_tb">ТБ</string>
     <string name="update_button">Проверить обновление</string>
     <string name="update_title">Обновление FamilyCloud</string>
     <string name="update_checking">Проверяем версию на GitHub…</string>
@@ -191,7 +192,6 @@
     <string name="sync_done">Готово</string>
     <string name="more">Ещё</string>
     <string name="sync_progress_named">%1$d из %2$d · %3$s</string>
-    <string name="sync_done_count">Выгружено %1$d файлов</string>
     <string name="sync_stopped">Выгрузка остановлена: %1$s</string>
     <string name="viewer_count">%1$d из %2$d</string>
     <string name="viewer_details">Сведения</string>
@@ -200,10 +200,29 @@
     <string name="viewer_path">Путь: %1$s</string>
     <string name="viewer_video_error">Не удалось воспроизвести видео. Формат не поддерживается или сервер не отдаёт файл по частям.</string>
     <string name="date_yesterday">Вчера, %1$s</string>
+    <string name="share">Поделиться</string>
+    <string name="opening_file">Подготовка · %1$s</string>
+    <string name="sync_search_albums">Поиск альбома</string>
+    <string name="sync_sort_count">По количеству</string>
+    <string name="sync_sort_name">По имени</string>
+    <string name="sync_no_matching_albums">Ничего не найдено</string>
+    <string name="sync_pair_status_size">Ожидают: %1$d (%2$s) · Последняя: %3$s</string>
+    <string name="view_grid">Сетка</string>
+    <string name="view_list">Список</string>
+    <string name="pick_upload_title">Куда загрузить</string>
+    <string name="pick_upload_here">Загрузить сюда</string>
+    <string name="storage_free">Свободно %1$s</string>
+    <string name="storage_free_of">Свободно %1$s из %2$s</string>
     <plurals name="files">
         <item quantity="one">%d файл</item>
         <item quantity="few">%d файла</item>
         <item quantity="many">%d файлов</item>
         <item quantity="other">%d файлов</item>
+    </plurals>
+    <plurals name="sync_done_count">
+        <item quantity="one">Выгружен %d файл</item>
+        <item quantity="few">Выгружено %d файла</item>
+        <item quantity="many">Выгружено %d файлов</item>
+        <item quantity="other">Выгружено %d файлов</item>
     </plurals>
 </resources>

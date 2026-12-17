@@ -7,6 +7,10 @@ import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+data class StorageQuota(val availableBytes: Long, val usedBytes: Long?) {
+    val totalBytes: Long? get() = usedBytes?.let { it + availableBytes }
+}
+
 class PropfindParser(
     private val urls: UrlBuilder = UrlBuilder(),
 ) {
@@ -48,6 +52,45 @@ class PropfindParser(
             event = parser.next()
         }
         return entries
+    }
+
+    fun parseQuota(xml: String): StorageQuota? {
+        if (xml.isBlank()) return null
+        val parser = XmlPullParserFactory.newInstance().apply { isNamespaceAware = false }.newPullParser()
+        parser.setInput(StringReader(xml))
+        var available: Long? = null
+        var used: Long? = null
+        var event = parser.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            if (event == XmlPullParser.START_TAG && parser.local() == "propstat") {
+                val stat = parseQuotaPropstat(parser)
+                if (stat.ok) {
+                    if (stat.available != null) available = stat.available
+                    if (stat.used != null) used = stat.used
+                }
+            }
+            event = parser.next()
+        }
+        val free = available?.takeIf { it >= 0L } ?: return null
+        return StorageQuota(free, used?.takeIf { it >= 0L })
+    }
+
+    private fun parseQuotaPropstat(parser: XmlPullParser): QuotaStat {
+        var available: Long? = null
+        var used: Long? = null
+        var ok = false
+        while (true) {
+            val event = parser.next()
+            if (event == XmlPullParser.END_DOCUMENT) break
+            if (event == XmlPullParser.END_TAG && parser.local() == "propstat") break
+            if (event != XmlPullParser.START_TAG) continue
+            when (parser.local()) {
+                "quota-available-bytes" -> available = parser.nextText().trim().toLongOrNull()
+                "quota-used-bytes" -> used = parser.nextText().trim().toLongOrNull()
+                "status" -> ok = parser.nextText().contains(" 200 ")
+            }
+        }
+        return QuotaStat(ok, available, used)
     }
 
     private fun parseResponse(parser: XmlPullParser): RawResponse? {
@@ -128,5 +171,11 @@ class PropfindParser(
         val isFolder: Boolean,
         val size: Long?,
         val modified: Long?,
+    )
+
+    private data class QuotaStat(
+        val ok: Boolean,
+        val available: Long?,
+        val used: Long?,
     )
 }

@@ -14,17 +14,28 @@ import app.familycloud.data.webdav.FileKind
 import app.familycloud.data.webdav.RemoteEntry
 import app.familycloud.data.webdav.SortField
 import app.familycloud.data.webdav.SortOrder
+import app.familycloud.data.webdav.StorageQuota
 import app.familycloud.data.webdav.WebDavResult
 import app.familycloud.data.webdav.kindOf
 import app.familycloud.data.webdav.sortEntries
 import app.familycloud.sync.SyncScheduler
 import app.familycloud.sync.errorText
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
-data class ActiveDownload(val index: Int, val total: Int, val name: String)
+data class ActiveDownload(
+    val index: Int,
+    val total: Int,
+    val name: String,
+    val received: Long = 0L,
+    val size: Long = -1L,
+    val opening: Boolean = false,
+)
 
 class BrowserViewModel(
     app: Application,
@@ -40,9 +51,12 @@ class BrowserViewModel(
     val failure = MutableStateFlow<String?>(null)
     val download = MutableStateFlow<ActiveDownload?>(null)
     val sort = MutableStateFlow(savedSort())
+    val gridView = container.settings.gridView
+    val quota = MutableStateFlow<StorageQuota?>(null)
     var pendingEntries: List<RemoteEntry> = emptyList()
     var pendingCopy: Boolean = false
     private var listJob: Job? = null
+    private var quotaJob: Job? = null
     private var downloadJob: Job? = null
 
     init {
@@ -82,6 +96,20 @@ class BrowserViewModel(
                 }
             }
             if (path.value == requested) loading.value = false
+        }
+        if (requested.isEmpty()) refreshQuota()
+    }
+
+    private fun refreshQuota() {
+        quotaJob?.cancel()
+        quotaJob = viewModelScope.launch {
+            quota.value = container.repository.quota()
+        }
+    }
+
+    fun toggleGridView(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settings.setGridView(enabled)
         }
     }
 
@@ -179,9 +207,14 @@ class BrowserViewModel(
             transferring.value = true
             try {
                 files.forEachIndexed { index, entry ->
-                    download.value = ActiveDownload(index + 1, files.size, entry.name)
+                    val fallbackSize = entry.size ?: -1L
+                    download.value = ActiveDownload(index + 1, files.size, entry.name, 0L, fallbackSize)
                     val url = container.repository.fileUrl(entry.relativePath) ?: return@forEachIndexed
-                    when (val result = container.localFiles.saveToDownloads(url, entry.name)) {
+                    val result = container.localFiles.saveToDownloads(url, entry.name) { done, total ->
+                        val knownSize = if (total > 0L) total else fallbackSize
+                        download.value = ActiveDownload(index + 1, files.size, entry.name, done, knownSize)
+                    }
+                    when (result) {
                         is WebDavResult.Err -> {
                             post(errorText(getApplication(), result.error))
                             return@launch
@@ -203,36 +236,79 @@ class BrowserViewModel(
         transferring.value = false
     }
 
-    fun upload(uris: List<Uri>) {
+    fun upload(uris: List<Uri>, targetFolder: String = path.value) {
         viewModelScope.launch {
-            val folder = path.value
-            val items = mutableListOf<PendingUploadEntity>()
-            uris.forEach { uri ->
-                val name = displayName(uri)
-                val size = sizeOf(uri)
-                if (name == null || size < 0L) {
-                    post(getApplication<Application>().getString(R.string.error_unknown_size))
-                    return@forEach
-                }
-                try {
-                    getApplication<Application>().contentResolver.takePersistableUriPermission(
-                        uri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            val folder = targetFolder
+            val (items, unknownSize) = withContext(Dispatchers.IO) {
+                val app = getApplication<Application>()
+                val resolver = app.contentResolver
+                val collected = mutableListOf<PendingUploadEntity>()
+                var failedSize = false
+                uris.forEach { uri ->
+                    val name = displayName(uri)
+                        ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+                        ?: "shared_file"
+                    var sourceUriString = uri.toString()
+                    var size = sizeOf(uri)
+                    var persistable = false
+                    try {
+                        resolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                        )
+                        persistable = true
+                    } catch (_: SecurityException) {
+                        Unit
+                    }
+                    if (!persistable) {
+                        val staged = stageSharedUri(app, uri, name)
+                        if (staged != null) {
+                            sourceUriString = Uri.fromFile(staged).toString()
+                            size = staged.length()
+                        }
+                    }
+                    if (size < 0L) {
+                        failedSize = true
+                        return@forEach
+                    }
+                    collected += PendingUploadEntity(
+                        sourceUri = sourceUriString,
+                        displayName = name,
+                        size = size,
+                        destinationFolder = folder,
                     )
-                } catch (_: SecurityException) {
-                    Unit
                 }
-                items += PendingUploadEntity(
-                    sourceUri = uri.toString(),
-                    displayName = name,
-                    size = size,
-                    destinationFolder = folder,
-                )
+                collected to failedSize
+            }
+            if (unknownSize) {
+                post(getApplication<Application>().getString(R.string.error_unknown_size))
             }
             container.sync.enqueueUploads(items)
             if (items.isNotEmpty()) {
                 SyncScheduler.enqueueUploads(getApplication())
             }
+        }
+    }
+
+    private fun stageSharedUri(app: Application, uri: Uri, displayName: String): File? {
+        val dir = File(app.cacheDir, "share-stage").apply { mkdirs() }
+        val safe = displayName.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+        val dest = File(dir, "${System.nanoTime()}_$safe")
+        return try {
+            app.contentResolver.openInputStream(uri)?.use { input ->
+                dest.outputStream().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        output.write(buffer, 0, read)
+                    }
+                }
+            } ?: return null
+            dest
+        } catch (_: Exception) {
+            dest.delete()
+            null
         }
     }
 
@@ -269,12 +345,33 @@ class BrowserViewModel(
         }
     }
 
+    fun share(entry: RemoteEntry, start: (Uri, String) -> Boolean) {
+        openCached(entry) { uri, mime ->
+            if (!start(uri, mime)) {
+                post(getApplication<Application>().getString(R.string.error_open_external))
+            }
+        }
+    }
+
     fun openCached(entry: RemoteEntry, onReady: (Uri, String) -> Unit) {
         val url = container.repository.fileUrl(entry.relativePath) ?: return
-        viewModelScope.launch {
-            when (val result = container.localFiles.cacheForView(url, entry.name)) {
-                is WebDavResult.Err -> post(errorText(getApplication(), result.error))
-                is WebDavResult.Ok -> onReady(result.value, container.localFiles.mimeOf(entry.name))
+        downloadJob?.cancel()
+        downloadJob = viewModelScope.launch {
+            transferring.value = true
+            val fallbackSize = entry.size ?: -1L
+            download.value = ActiveDownload(1, 1, entry.name, 0L, fallbackSize, opening = true)
+            try {
+                val result = container.localFiles.cacheForView(url, entry.name) { done, total ->
+                    val knownSize = if (total > 0L) total else fallbackSize
+                    download.value = ActiveDownload(1, 1, entry.name, done, knownSize, opening = true)
+                }
+                when (result) {
+                    is WebDavResult.Err -> post(errorText(getApplication(), result.error))
+                    is WebDavResult.Ok -> onReady(result.value, container.localFiles.mimeOf(entry.name))
+                }
+            } finally {
+                download.value = null
+                transferring.value = false
             }
         }
     }

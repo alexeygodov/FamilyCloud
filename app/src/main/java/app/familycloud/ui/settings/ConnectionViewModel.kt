@@ -22,18 +22,62 @@ class ConnectionViewModel(
     val error = MutableStateFlow<String?>(null)
     val attemptedUrl = MutableStateFlow<String?>(null)
 
-    fun submit(url: String, login: String, password: String, allowHttp: Boolean, onDone: () -> Unit) {
+    private val initial = settings.snapshot()
+    val url = MutableStateFlow(initial?.baseUrl ?: "https://")
+    val login = MutableStateFlow(initial?.login ?: "")
+    val password = MutableStateFlow(initial?.password ?: "")
+    val allowHttp = MutableStateFlow(initial?.allowHttp ?: false)
+    private var userEdited = false
+
+    init {
+        viewModelScope.launch {
+            settings.connection.collect { connection ->
+                if (!userEdited && connection != null) {
+                    url.value = connection.baseUrl
+                    login.value = connection.login
+                    password.value = connection.password
+                    allowHttp.value = connection.allowHttp
+                }
+            }
+        }
+    }
+
+    fun onUrlChange(value: String) {
+        userEdited = true
+        url.value = value
+    }
+
+    fun onLoginChange(value: String) {
+        userEdited = true
+        login.value = value
+    }
+
+    fun onPasswordChange(value: String) {
+        userEdited = true
+        password.value = value
+    }
+
+    fun onAllowHttpChange(value: Boolean) {
+        userEdited = true
+        allowHttp.value = value
+    }
+
+    fun submit(onDone: () -> Unit) {
+        val rawUrl = url.value
+        val rawLogin = login.value
+        val rawPassword = password.value
+        val httpAllowed = allowHttp.value
         viewModelScope.launch {
             busy.value = true
             error.value = null
-            val target = repository.normalizedAddress(url)
+            val target = repository.normalizedAddress(rawUrl)
             attemptedUrl.value = target
-            if (url.trim().startsWith("http://", ignoreCase = true) && !allowHttp) {
+            if (rawUrl.trim().startsWith("http://", ignoreCase = true) && !httpAllowed) {
                 error.value = getApplication<Application>().getString(R.string.error_http_off)
                 busy.value = false
                 return@launch
             }
-            when (val result = repository.test(url, login.trim(), password, allowHttp)) {
+            when (val result = repository.test(rawUrl, rawLogin.trim(), rawPassword, httpAllowed)) {
                 is WebDavResult.Ok -> onDone()
                 is WebDavResult.Err -> {
                     val app = getApplication<Application>()

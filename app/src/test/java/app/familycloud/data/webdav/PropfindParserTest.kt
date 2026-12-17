@@ -1,6 +1,7 @@
 package app.familycloud.data.webdav
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -120,5 +121,61 @@ class PropfindParserTest {
         assertEquals("a.jpg", entries[0].name)
         assertEquals("Не то имя", entries[0].label)
         assertEquals("Sub", entries[1].name)
+    }
+
+    @Test
+    fun parsesQuotaAvailableAndUsedBytes() {
+        val xml = """
+            <D:multistatus xmlns:D="DAV:">
+              <D:response>
+                <D:href>/webdav/</D:href>
+                <D:propstat>
+                  <D:prop>
+                    <D:quota-available-bytes>300000000000</D:quota-available-bytes>
+                    <D:quota-used-bytes>100000000000</D:quota-used-bytes>
+                  </D:prop>
+                  <D:status>HTTP/1.1 200 OK</D:status>
+                </D:propstat>
+              </D:response>
+            </D:multistatus>
+        """.trimIndent()
+        val quota = parser.parseQuota(xml)
+        assertEquals(300_000_000_000L, quota?.availableBytes)
+        assertEquals(100_000_000_000L, quota?.usedBytes)
+        assertEquals(400_000_000_000L, quota?.totalBytes)
+    }
+
+    @Test
+    fun parsesQuotaAvailableWithoutUsedAndIgnoresNotFound() {
+        val onlyFree = """
+            <multistatus>
+              <response>
+                <propstat>
+                  <prop><quota-available-bytes>5000</quota-available-bytes></prop>
+                  <status>HTTP/1.1 200 OK</status>
+                </propstat>
+                <propstat>
+                  <prop><quota-used-bytes/></prop>
+                  <status>HTTP/1.1 404 Not Found</status>
+                </propstat>
+              </response>
+            </multistatus>
+        """.trimIndent()
+        val freeQuota = parser.parseQuota(onlyFree)
+        assertEquals(5000L, freeQuota?.availableBytes)
+        assertNull(freeQuota?.usedBytes)
+        assertNull(freeQuota?.totalBytes)
+
+        val missing = """
+            <multistatus>
+              <response>
+                <propstat>
+                  <prop><quota-available-bytes>-1</quota-available-bytes></prop>
+                  <status>HTTP/1.1 200 OK</status>
+                </propstat>
+              </response>
+            </multistatus>
+        """.trimIndent()
+        assertNull(parser.parseQuota(missing))
     }
 }

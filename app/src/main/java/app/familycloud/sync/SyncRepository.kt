@@ -24,8 +24,11 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.io.File
 import java.io.InputStream
 import kotlin.coroutines.cancellation.CancellationException
+
+data class PendingSummary(val count: Int, val bytes: Long)
 
 class SyncRepository(
     private val context: Context,
@@ -81,11 +84,14 @@ class SyncRepository(
         database.syncPairDao().delete(id)
     }
 
-    suspend fun pendingCount(pair: SyncPairEntity): Int {
+    suspend fun pendingSummary(pair: SyncPairEntity): PendingSummary {
         val files = scanner.files(pair.bucketId, pair.includePhotos, pair.includeVideos, pair.onlyNewSinceEpochMs)
         val known = database.uploadedDao().forPair(pair.id)
-        return engine.pending(files.map { it.toPending() }, known).size
+        val pending = engine.pending(files.map { it.toPending() }, known)
+        return PendingSummary(pending.size, pending.sumOf { it.size.coerceAtLeast(0L) })
     }
+
+    suspend fun pendingCount(pair: SyncPairEntity): Int = pendingSummary(pair).count
 
     suspend fun enqueueUploads(items: List<PendingUploadEntity>) {
         if (items.isEmpty()) return
@@ -132,16 +138,29 @@ class SyncRepository(
             }
             if (error == null) {
                 database.pendingUploadDao().delete(item.id)
+                cleanupStagedShare(item.sourceUri)
                 done += 1
             } else if (error.retryable) {
                 firstError = error
                 break
             } else {
                 database.pendingUploadDao().delete(item.id)
+                cleanupStagedShare(item.sourceUri)
                 firstError = error
             }
         }
         firstError
+    }
+
+    private fun cleanupStagedShare(sourceUri: String) {
+        val parsed = Uri.parse(sourceUri)
+        if (parsed.scheme != "file") return
+        val path = parsed.path ?: return
+        val stageDir = File(context.cacheDir, "share-stage").canonicalFile
+        val target = File(path).canonicalFile
+        if (target.parentFile == stageDir) {
+            target.delete()
+        }
     }
 
     private suspend fun syncPair(
