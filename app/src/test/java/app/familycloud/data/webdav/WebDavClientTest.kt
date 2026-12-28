@@ -8,6 +8,7 @@ import mockwebserver3.MockWebServer
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -87,11 +88,44 @@ class WebDavClientTest {
         assertEquals(to, move.headers["Destination"])
         assertEquals("F", move.headers["Overwrite"])
 
+        server.enqueue(response(200, ""))
+        assertTrue(client.move(from, to) is WebDavResult.Ok)
+        assertEquals("MOVE", server.takeRequest().method)
+
+        server.enqueue(response(200, ""))
+        assertTrue(client.move(from, to) is WebDavResult.Ok)
+        assertEquals("MOVE", server.takeRequest().method)
+
         server.enqueue(response(201, ""))
         assertTrue(client.copy(from, to, overwrite = true) is WebDavResult.Ok)
         val copy = server.takeRequest()
         assertEquals("COPY", copy.method)
         assertEquals("T", copy.headers["Overwrite"])
+    }
+
+    @Test
+    fun staleDigestChallengeIsRetryableWhileNormalIsNot() = runBlocking {
+        server.enqueue(
+            MockResponse.Builder()
+                .code(401)
+                .addHeader("WWW-Authenticate", "Digest realm=\"Keenetic\", qop=\"auth\", nonce=\"abc\", stale=true")
+                .body("")
+                .build(),
+        )
+        val staleErr = (client.propfind(server.url("/webdav/").toString(), 0) as WebDavResult.Err).error
+        assertTrue(staleErr is WebDavError.Unauthorized && staleErr.stale)
+        assertTrue(staleErr.retries())
+
+        server.enqueue(
+            MockResponse.Builder()
+                .code(401)
+                .addHeader("WWW-Authenticate", "Digest realm=\"Keenetic\", qop=\"auth\", nonce=\"abc\"")
+                .body("")
+                .build(),
+        )
+        val normalErr = (client.propfind(server.url("/webdav/").toString(), 0) as WebDavResult.Err).error
+        assertTrue(normalErr is WebDavError.Unauthorized && !normalErr.stale)
+        assertTrue(!normalErr.retries())
     }
 
     @Test
@@ -108,7 +142,7 @@ class WebDavClientTest {
     }
 
     @Test
-    fun unauthorizedKeepsTheServerScheme() = runBlocking {
+    fun unauthorizedKeepsTheServerSchemeAndStaleFlag() = runBlocking {
         server.enqueue(
             MockResponse.Builder()
                 .code(401)
@@ -116,8 +150,51 @@ class WebDavClientTest {
                 .body("")
                 .build(),
         )
-        val result = client.propfind(server.url("/webdav/").toString(), 0)
-        assertEquals(WebDavError.Unauthorized("Digest"), (result as WebDavResult.Err).error)
+        val regular = (client.propfind(server.url("/webdav/").toString(), 0) as WebDavResult.Err).error
+        assertEquals(WebDavError.Unauthorized("Digest"), regular)
+        assertFalse(regular.retries())
+
+        server.enqueue(
+            MockResponse.Builder()
+                .code(401)
+                .addHeader("WWW-Authenticate", "Digest realm=\"Keenetic\", qop=\"auth\", nonce=\"next\", stale=true")
+                .body("")
+                .build(),
+        )
+        val stale = (client.propfind(server.url("/webdav/").toString(), 0) as WebDavResult.Err).error
+        assertEquals(WebDavError.Unauthorized("Digest", stale = true), stale)
+        assertTrue(stale.retries())
+    }
+
+    @Test
+    fun staleDigestOnOneShotPutUpdatesSessionForNextRequest() = runBlocking {
+        val url = server.url("/webdav/video.mp4").toString()
+        val authed = client.authenticated("u", "p", allowHttp = true, scheme = AuthScheme.Digest)
+        server.enqueue(
+            MockResponse.Builder()
+                .code(401)
+                .addHeader("WWW-Authenticate", "Digest realm=\"Keenetic\", qop=\"auth\", nonce=\"first\"")
+                .body("")
+                .build(),
+        )
+        server.enqueue(
+            MockResponse.Builder()
+                .code(401)
+                .addHeader("WWW-Authenticate", "Digest realm=\"Keenetic\", qop=\"auth\", nonce=\"second\", stale=true")
+                .body("")
+                .build(),
+        )
+        server.enqueue(response(201, ""))
+
+        val first = authed.put(url, ByteArrayInputStream("abc".toByteArray()), 3L)
+        assertEquals(WebDavError.Unauthorized("Digest", stale = true), (first as WebDavResult.Err).error)
+
+        val second = authed.put(url, ByteArrayInputStream("abc".toByteArray()), 3L)
+        assertTrue(second is WebDavResult.Ok)
+
+        assertEquals("PROPFIND", server.takeRequest().method)
+        assertTrue(server.takeRequest().headers["Authorization"]!!.contains("nonce=\"first\""))
+        assertTrue(server.takeRequest().headers["Authorization"]!!.contains("nonce=\"second\""))
     }
 
     @Test

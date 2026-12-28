@@ -20,6 +20,7 @@ import app.familycloud.data.webdav.kindOf
 import app.familycloud.data.webdav.sortEntries
 import app.familycloud.sync.SyncScheduler
 import app.familycloud.sync.errorText
+import app.familycloud.ui.failureLabel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,6 +47,7 @@ class BrowserViewModel(
     val entries = MutableStateFlow<List<RemoteEntry>>(emptyList())
     val loading = MutableStateFlow(false)
     val transferring = MutableStateFlow(false)
+    val preparingUpload = MutableStateFlow(false)
     val message = MutableStateFlow<String?>(null)
     val messageCanRetry = MutableStateFlow(false)
     val failure = MutableStateFlow<String?>(null)
@@ -117,6 +119,18 @@ class BrowserViewModel(
 
     fun reportUploaded(count: Int) {
         post(getApplication<Application>().getString(R.string.uploaded_count, count))
+    }
+
+    fun reportUploadAlreadyPresent() {
+        post(getApplication<Application>().getString(R.string.upload_already_present))
+    }
+
+    fun reportUploadFailed(reason: String) {
+        post(getApplication<Application>().getString(R.string.upload_failed, reason))
+    }
+
+    fun reportUploadFailedCode(code: String) {
+        reportUploadFailed(failureLabel(getApplication(), code))
     }
 
     fun notifyConnected() {
@@ -239,46 +253,51 @@ class BrowserViewModel(
     fun upload(uris: List<Uri>, targetFolder: String = path.value) {
         viewModelScope.launch {
             val folder = targetFolder
-            val (items, unknownSize) = withContext(Dispatchers.IO) {
-                val app = getApplication<Application>()
-                val resolver = app.contentResolver
-                val collected = mutableListOf<PendingUploadEntity>()
-                var failedSize = false
-                uris.forEach { uri ->
-                    val name = displayName(uri)
-                        ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
-                        ?: "shared_file"
-                    var sourceUriString = uri.toString()
-                    var size = sizeOf(uri)
-                    var persistable = false
-                    try {
-                        resolver.takePersistableUriPermission(
-                            uri,
-                            Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                        )
-                        persistable = true
-                    } catch (_: SecurityException) {
-                        Unit
-                    }
-                    if (!persistable) {
-                        val staged = stageSharedUri(app, uri, name)
-                        if (staged != null) {
-                            sourceUriString = Uri.fromFile(staged).toString()
-                            size = staged.length()
+            preparingUpload.value = true
+            val (items, unknownSize) = try {
+                withContext(Dispatchers.IO) {
+                    val app = getApplication<Application>()
+                    val resolver = app.contentResolver
+                    val collected = mutableListOf<PendingUploadEntity>()
+                    var failedSize = false
+                    uris.forEach { uri ->
+                        val name = displayName(uri)
+                            ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+                            ?: "shared_file"
+                        var sourceUriString = uri.toString()
+                        var size = sizeOf(uri)
+                        var persistable = false
+                        try {
+                            resolver.takePersistableUriPermission(
+                                uri,
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                            )
+                            persistable = true
+                        } catch (_: SecurityException) {
+                            Unit
                         }
+                        if (!persistable) {
+                            val staged = stageSharedUri(app, uri, name)
+                            if (staged != null) {
+                                sourceUriString = Uri.fromFile(staged).toString()
+                                size = staged.length()
+                            }
+                        }
+                        if (size < 0L) {
+                            failedSize = true
+                            return@forEach
+                        }
+                        collected += PendingUploadEntity(
+                            sourceUri = sourceUriString,
+                            displayName = name,
+                            size = size,
+                            destinationFolder = folder,
+                        )
                     }
-                    if (size < 0L) {
-                        failedSize = true
-                        return@forEach
-                    }
-                    collected += PendingUploadEntity(
-                        sourceUri = sourceUriString,
-                        displayName = name,
-                        size = size,
-                        destinationFolder = folder,
-                    )
+                    collected to failedSize
                 }
-                collected to failedSize
+            } finally {
+                preparingUpload.value = false
             }
             if (unknownSize) {
                 post(getApplication<Application>().getString(R.string.error_unknown_size))

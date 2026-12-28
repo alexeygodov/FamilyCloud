@@ -119,20 +119,40 @@ class UploadWorker(
     override suspend fun doWork(): Result {
         val app = applicationContext as FamilyCloudApp
         app.container.settings.load()
-        var last = TransferProgress(0, 0)
+        var batchResult = UploadBatchResult(0, 0, null)
         val failure = forwardProgress(
             show = { update ->
-                last = update
                 tryForeground(foreground(progressText(applicationContext, update), update))
             },
-            work = { report -> app.container.sync.runUploads(report) },
+            work = { report ->
+                app.container.sync.runUploads(report).also { batchResult = it }.failure
+            },
         )
         val output = workDataOf(
-            TransferKeys.DONE to last.done,
-            TransferKeys.TOTAL to last.total,
-            TransferKeys.FAILURE to (failure?.code ?: ""),
+            TransferKeys.DONE to batchResult.uploaded,
+            TransferKeys.SKIPPED to batchResult.skipped,
+            TransferKeys.TOTAL to (batchResult.uploaded + batchResult.skipped),
+            TransferKeys.FAILURE to (batchResult.failure?.code ?: ""),
         )
-        return if (failure?.retryable == true) Result.retry() else Result.success(output)
+        if (failure?.retryable == true) return Result.retry()
+        if (failure != null) {
+            finishNotification(
+                applicationContext,
+                success = false,
+                count = 0,
+                reason = failureReason(applicationContext, failure),
+                opensSync = false,
+            )
+        } else if (batchResult.uploaded > 0) {
+            finishNotification(
+                applicationContext,
+                success = true,
+                count = batchResult.uploaded,
+                reason = null,
+                opensSync = false,
+            )
+        }
+        return Result.success(output)
     }
 
     private fun foreground(text: String, progress: TransferProgress? = null): ForegroundInfo {
@@ -333,7 +353,13 @@ private fun openIntent(context: Context, sync: Boolean): PendingIntent {
     )
 }
 
-internal fun finishNotification(context: Context, success: Boolean, count: Int, reason: String?) {
+internal fun finishNotification(
+    context: Context,
+    success: Boolean,
+    count: Int,
+    reason: String?,
+    opensSync: Boolean = true,
+) {
     val manager = context.getSystemService(NotificationManager::class.java) ?: return
     val channel = NotificationChannel(
         "sync",
@@ -346,7 +372,7 @@ internal fun finishNotification(context: Context, success: Boolean, count: Int, 
     } else {
         context.getString(R.string.sync_stopped, reason.orEmpty())
     }
-    val open = openIntent(context, sync = true)
+    val open = openIntent(context, sync = opensSync)
     val builder = NotificationCompat.Builder(context, "sync")
         .setSmallIcon(R.drawable.ic_stat_cloud)
         .setContentTitle(context.getString(R.string.sync_notification_title))
@@ -354,7 +380,7 @@ internal fun finishNotification(context: Context, success: Boolean, count: Int, 
         .setContentIntent(open)
         .setAutoCancel(true)
     if (success) builder.setTimeoutAfter(5_000) else builder.addAction(0, context.getString(R.string.open), open)
-    manager.notify(44, builder.build())
+    manager.notify(if (opensSync) 44 else 45, builder.build())
 }
 
 private fun failureReason(context: Context, failure: SyncFailure): String = when (failure) {

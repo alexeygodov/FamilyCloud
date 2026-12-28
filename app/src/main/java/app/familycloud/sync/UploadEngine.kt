@@ -5,6 +5,7 @@ import app.familycloud.data.webdav.UrlBuilder
 import app.familycloud.data.webdav.WebDavError
 import app.familycloud.data.webdav.WebDavResult
 import app.familycloud.data.webdav.retries
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -129,7 +130,13 @@ class UploadEngine(
         var uploaded = false
         var last: WebDavError? = null
         for (attempt in 0 until 3) {
-            val stream = openStream(file.sourceKey, file.mediaStore)
+            val stream = try {
+                openStream(file.sourceKey, file.mediaStore)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
             if (stream == null) {
                 dropPart(partUrl, pairId, file.id)
                 return SyncFailure.LocalFile
@@ -152,7 +159,7 @@ class UploadEngine(
             dropPart(partUrl, pairId, file.id)
             return SyncFailure.Web(last ?: WebDavError.Network)
         }
-        return when (val moved = remote.move(partUrl, finalUrl)) {
+        return when (val moved = moveWithRetry(partUrl, finalUrl)) {
             is WebDavResult.Err -> SyncFailure.Web(moved.error)
             is WebDavResult.Ok -> {
                 store.upsert(record(pairId, file, finalRelative, part = null))
@@ -177,7 +184,13 @@ class UploadEngine(
         var uploaded = false
         var last: WebDavError? = null
         for (attempt in 0 until 3) {
-            val stream = openStream(sourceKey, false)
+            val stream = try {
+                openStream(sourceKey, false)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
             if (stream == null) {
                 return LooseUpload(SyncFailure.LocalFile, orphanIfLeft(partUrl, partRelative))
             }
@@ -198,10 +211,24 @@ class UploadEngine(
         if (!uploaded) {
             return LooseUpload(SyncFailure.Web(last ?: WebDavError.Network), orphanIfLeft(partUrl, partRelative))
         }
-        return when (val moved = remote.move(partUrl, finalUrl)) {
+        return when (val moved = moveWithRetry(partUrl, finalUrl)) {
             is WebDavResult.Err -> LooseUpload(SyncFailure.Web(moved.error), partRelative)
             is WebDavResult.Ok -> LooseUpload(null, null)
         }
+    }
+
+    private suspend fun moveWithRetry(partUrl: String, finalUrl: String): WebDavResult<Unit> {
+        var last: WebDavResult<Unit> = WebDavResult.Err(WebDavError.Network)
+        for (attempt in 0 until 3) {
+            currentCoroutineContext().ensureActive()
+            val result = remote.move(partUrl, finalUrl)
+            if (result is WebDavResult.Ok) return result
+            last = result
+            val error = (result as WebDavResult.Err).error
+            if (!error.retries() || attempt == 2) return result
+            pause(1000L * (1 shl attempt))
+        }
+        return last
     }
 
     private suspend fun dropPart(partUrl: String, pairId: Long, mediaId: Long) {

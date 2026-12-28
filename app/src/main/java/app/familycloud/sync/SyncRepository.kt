@@ -30,6 +30,14 @@ import kotlin.coroutines.cancellation.CancellationException
 
 data class PendingSummary(val count: Int, val bytes: Long)
 
+data class UploadBatchResult(val uploaded: Int, val skipped: Int, val failure: SyncFailure?)
+
+private sealed interface DocumentUploadOutcome {
+    data object Uploaded : DocumentUploadOutcome
+    data object AlreadyPresent : DocumentUploadOutcome
+    data class Failed(val failure: SyncFailure) : DocumentUploadOutcome
+}
+
 class SyncRepository(
     private val context: Context,
     private val database: AppDatabase,
@@ -123,33 +131,47 @@ class SyncRepository(
         firstError
     }
 
-    suspend fun runUploads(onProgress: (TransferProgress) -> Unit): SyncFailure? = uploadLock.withLock {
-        val base = settings.snapshot()?.baseUrl ?: return SyncFailure.NoConnection
+    suspend fun runUploads(onProgress: (TransferProgress) -> Unit): UploadBatchResult = uploadLock.withLock {
+        val base = settings.snapshot()?.baseUrl ?: return UploadBatchResult(0, 0, SyncFailure.NoConnection)
         cleanupOrphans(base)
-        var done = 0
+        var uploaded = 0
+        var skipped = 0
         var firstError: SyncFailure? = null
         while (true) {
             val item = database.pendingUploadDao().next() ?: break
             currentCoroutineContext().ensureActive()
-            val total = done + database.pendingUploadDao().count()
-            onProgress(TransferProgress(done, total, name = item.displayName))
-            val error = uploadDocument(base, item) { sent, size ->
-                onProgress(TransferProgress(done, total, sent, size, item.displayName))
+            val processed = uploaded + skipped
+            val total = processed + database.pendingUploadDao().count()
+            onProgress(TransferProgress(processed, total, name = item.displayName))
+            val outcome = uploadDocument(base, item) { sent, size ->
+                onProgress(TransferProgress(processed, total, sent, size, item.displayName))
             }
-            if (error == null) {
-                database.pendingUploadDao().delete(item.id)
-                cleanupStagedShare(item.sourceUri)
-                done += 1
-            } else if (error.retryable) {
-                firstError = error
-                break
-            } else {
-                database.pendingUploadDao().delete(item.id)
-                cleanupStagedShare(item.sourceUri)
-                firstError = error
+            when (outcome) {
+                DocumentUploadOutcome.Uploaded -> {
+                    database.pendingUploadDao().delete(item.id)
+                    cleanupStagedShare(item.sourceUri)
+                    uploaded += 1
+                    onProgress(TransferProgress(uploaded + skipped, total, item.size, item.size, item.displayName))
+                }
+                DocumentUploadOutcome.AlreadyPresent -> {
+                    database.pendingUploadDao().delete(item.id)
+                    cleanupStagedShare(item.sourceUri)
+                    skipped += 1
+                    onProgress(TransferProgress(uploaded + skipped, total, item.size, item.size, item.displayName))
+                }
+                is DocumentUploadOutcome.Failed -> {
+                    if (outcome.failure.retryable) {
+                        firstError = outcome.failure
+                        break
+                    } else {
+                        database.pendingUploadDao().delete(item.id)
+                        cleanupStagedShare(item.sourceUri)
+                        firstError = outcome.failure
+                    }
+                }
             }
         }
-        firstError
+        UploadBatchResult(uploaded, skipped, firstError)
     }
 
     private fun cleanupStagedShare(sourceUri: String) {
@@ -190,21 +212,26 @@ class SyncRepository(
         baseUrl: String,
         item: PendingUploadEntity,
         onBytes: (sent: Long, size: Long) -> Unit = { _, _ -> },
-    ): SyncFailure? {
-        val folder = if (item.destinationFolder.endsWith("/")) item.destinationFolder else "${item.destinationFolder}/"
-        val folderUrl = urls.resolve(baseUrl, folder) ?: return SyncFailure.BadFolder
+    ): DocumentUploadOutcome {
+        val folder = if (item.destinationFolder.isEmpty() || item.destinationFolder.endsWith("/")) {
+            item.destinationFolder
+        } else {
+            "${item.destinationFolder}/"
+        }
+        val folderUrl = urls.resolve(baseUrl, folder) ?: return DocumentUploadOutcome.Failed(SyncFailure.BadFolder)
         val listing = when (val result = client.propfind(folderUrl, 1, baseUrl)) {
-            is WebDavResult.Err -> return SyncFailure.Web(result.error)
+            is WebDavResult.Err -> return DocumentUploadOutcome.Failed(SyncFailure.Web(result.error))
             is WebDavResult.Ok -> result.value
         }
         val sizes = listing.filter { !it.isFolder }.associate { it.name to (it.size ?: -1L) }
         val decision = decideRemoteName(item.displayName, sizes, item.size)
-        if (decision is NameDecision.AlreadyPresent) return null
+        if (decision is NameDecision.AlreadyPresent) return DocumentUploadOutcome.AlreadyPresent
         val remoteName = (decision as NameDecision.Upload).fileName
         val outcome = engine.uploadLoose(baseUrl, folder, remoteName, item.size, item.sourceUri, onBytes)
         val orphan = outcome.orphanRelative
         if (orphan != null) database.orphanPartDao().insert(app.familycloud.data.db.OrphanPartEntity(orphan))
-        return outcome.failure
+        val failure = outcome.failure
+        return if (failure == null) DocumentUploadOutcome.Uploaded else DocumentUploadOutcome.Failed(failure)
     }
 
     private suspend fun cleanupOrphans(baseUrl: String) {
@@ -243,7 +270,11 @@ class SyncRepository(
                 Unit
             }
         }
-        return context.contentResolver.openInputStream(uri)
+        return try {
+            context.contentResolver.openInputStream(uri)
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun byteLength(uri: Uri, reported: Long): Long {

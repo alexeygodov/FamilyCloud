@@ -146,7 +146,13 @@ class SchemeAuth(private val source: () -> SavedConnection?) : Interceptor, Auth
             AuthScheme.Digest -> (session?.takeIf { it.matches(saved) } ?: probe(chain, request, saved))?.header(request, random)
         }
         val authed = if (header == null) request else request.newBuilder().header("Authorization", header).build()
-        return chain.proceed(authed)
+        val response = chain.proceed(authed)
+        if (response.code == 401 && saved.authScheme == AuthScheme.Digest && request.tag(ProbeTag::class.java) == null) {
+            DigestChallenge.pick(response.challenges())?.takeIf { it.stale }?.let { fresh ->
+                session = Session(saved.login, saved.password, fresh)
+            }
+        }
+        return response
     }
 
     private fun probe(chain: Interceptor.Chain, request: Request, saved: SavedConnection): Session? {

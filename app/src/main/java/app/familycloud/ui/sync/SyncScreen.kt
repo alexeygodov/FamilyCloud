@@ -96,6 +96,7 @@ import app.familycloud.ui.components.Notice
 import app.familycloud.ui.components.NoticeTone
 import app.familycloud.ui.components.TransferBarState
 import app.familycloud.ui.components.rememberTaggedWorkTransfer
+import app.familycloud.ui.failureLabel
 import app.familycloud.ui.formatByteSize
 import app.familycloud.ui.formatEpoch
 import app.familycloud.ui.theme.Dimens
@@ -874,38 +875,6 @@ private fun OptionsSheet(
             }
         }
     }
-}
-
-@Composable
-private fun failureLabel(code: String): String {
-    val http = code.removePrefix("HTTP_")
-    val text = when (code) {
-        "NETWORK" -> stringResource(R.string.error_network)
-        "TIMEOUT" -> stringResource(R.string.error_timeout)
-        "SSL" -> stringResource(R.string.error_ssl)
-        "HTTP_DISABLED" -> stringResource(R.string.error_http_off)
-        "UNAUTHORIZED" -> stringResource(R.string.error_unauthorized_short)
-        "UNAUTHORIZED_BASIC" -> stringResource(R.string.error_unauthorized_short)
-        "UNAUTHORIZED_DIGEST" -> stringResource(R.string.error_unauthorized_short)
-        "UNAUTHORIZED_SCHEME" -> stringResource(R.string.error_unauthorized_unsupported)
-        "FORBIDDEN" -> stringResource(R.string.error_forbidden)
-        "NOT_FOUND" -> stringResource(R.string.error_not_found)
-        "METHOD" -> stringResource(R.string.error_method)
-        "CONFLICT" -> stringResource(R.string.error_conflict)
-        "LOCKED" -> stringResource(R.string.error_locked)
-        "STORAGE" -> stringResource(R.string.error_storage)
-        "BAD_URL" -> stringResource(R.string.error_url)
-        "NO_CONNECTION" -> stringResource(R.string.error_no_connection)
-        "MEDIA_PERMISSION" -> stringResource(R.string.error_media_permission)
-        "BAD_FOLDER" -> stringResource(R.string.error_bad_folder)
-        "LOCAL_FILE" -> stringResource(R.string.error_open_file)
-        else -> if (code.startsWith("HTTP_") && http.toIntOrNull() != null) {
-            stringResource(R.string.error_http, http.toInt())
-        } else {
-            code
-        }
-    }
-    return text
 }
 
 private fun mediaGranted(context: android.content.Context): Boolean {

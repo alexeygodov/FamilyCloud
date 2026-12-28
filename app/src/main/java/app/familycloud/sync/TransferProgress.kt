@@ -10,6 +10,7 @@ data class TransferProgress(
 
 object TransferKeys {
     const val DONE = "done"
+    const val SKIPPED = "skipped"
     const val TOTAL = "total"
     const val SENT = "sent"
     const val SIZE = "size"

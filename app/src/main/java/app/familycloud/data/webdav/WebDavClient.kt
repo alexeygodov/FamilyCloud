@@ -194,7 +194,7 @@ class WebDavClient(
             .method(method, null)
             .build()
         request.await().use { response ->
-            if (response.code in setOf(201, 204)) {
+            if (response.code in setOf(200, 201, 204)) {
                 WebDavResult.Ok(Unit)
             } else {
                 WebDavResult.Err(codeToError(response))
@@ -223,8 +223,10 @@ class WebDavClient(
 
     private fun codeToError(response: Response): WebDavError = when (response.code) {
         401 -> {
-            val names = response.challenges().map { it.scheme }
-            WebDavError.Unauthorized(names.firstOrNull(), names)
+            val challenges = response.challenges()
+            val names = challenges.map { it.scheme }
+            val stale = DigestChallenge.pick(challenges)?.stale == true
+            WebDavError.Unauthorized(names.firstOrNull(), names, stale)
         }
         403 -> WebDavError.Forbidden
         404 -> WebDavError.NotFound

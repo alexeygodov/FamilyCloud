@@ -42,8 +42,18 @@ fun rememberWorkTransfer(uniqueName: String): TransferBarState? {
     val manager = androidx.compose.runtime.remember(uniqueName) { WorkManager.getInstance(context) }
     val infos by manager.getWorkInfosForUniqueWorkFlow(uniqueName)
         .collectAsStateWithLifecycle(initialValue = emptyList())
-    val info = infos.firstOrNull { it.state == WorkInfo.State.RUNNING } ?: return null
-    return workInfoToTransferState(info) { manager.cancelUniqueWork(uniqueName) }
+    val running = infos.firstOrNull { it.state == WorkInfo.State.RUNNING }
+    if (running != null) {
+        return workInfoToTransferState(running) { manager.cancelUniqueWork(uniqueName) }
+    }
+    val queued = infos.firstOrNull { it.state == WorkInfo.State.ENQUEUED } ?: return null
+    val label = stringResource(if (queued.runAttemptCount > 0) R.string.upload_retrying else R.string.upload_queued)
+    return TransferBarState(
+        label = label,
+        fraction = null,
+        uploading = true,
+        onCancel = { manager.cancelUniqueWork(uniqueName) },
+    )
 }
 
 @Composable

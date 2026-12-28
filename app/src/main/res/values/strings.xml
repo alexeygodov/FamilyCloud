@@ -213,6 +213,11 @@
     <string name="pick_upload_here">Загрузить сюда</string>
     <string name="storage_free">Свободно %1$s</string>
     <string name="storage_free_of">Свободно %1$s из %2$s</string>
+    <string name="upload_already_present">Файл уже есть на сервере</string>
+    <string name="upload_queued">Ожидание загрузки…</string>
+    <string name="upload_retrying">Повтор загрузки…</string>
+    <string name="upload_failed">Не удалось загрузить: %1$s</string>
+    <string name="upload_preparing">Подготовка к загрузке…</string>
     <plurals name="files">
         <item quantity="one">%d файл</item>
         <item quantity="few">%d файла</item>

@@ -96,6 +96,56 @@ class UploadEngineTest {
         assertTrue(remote.puts.none { it.contains("d.part") })
     }
 
+    @Test
+    fun uploadLooseRetriesTransientMoveFailureWithoutReuploading() = runBlocking {
+        val store = MemoryStore()
+        val remote = FakeRemote(
+            put = WebDavResult.Ok(Unit),
+            moveResults = ArrayDeque(listOf(WebDavResult.Err(WebDavError.Network), WebDavResult.Ok(Unit))),
+        )
+        val engine = engine(store, remote)
+        val outcome = engine.uploadLoose(base, folder, "video.mp4", 10, "src-1")
+        assertNull(outcome.failure)
+        assertNull(outcome.orphanRelative)
+        assertEquals(1, remote.puts.size)
+        assertEquals(2, remote.moves)
+    }
+
+    @Test
+    fun uploadLooseRetriesStaleDigestOnPut() = runBlocking {
+        val store = MemoryStore()
+        val remote = FakeRemote(
+            putResults = ArrayDeque(
+                listOf(
+                    WebDavResult.Err(WebDavError.Unauthorized("Digest", listOf("Digest"), stale = true)),
+                    WebDavResult.Ok(Unit),
+                ),
+            ),
+            move = WebDavResult.Ok(Unit),
+        )
+        val engine = engine(store, remote)
+        val outcome = engine.uploadLoose(base, folder, "video.mp4", 10, "src-1")
+        assertNull(outcome.failure)
+        assertEquals(2, remote.puts.size)
+        assertEquals(1, remote.moves)
+    }
+
+    @Test
+    fun uploadLooseReturnsLocalFileWhenOpenStreamThrows() = runBlocking {
+        val store = MemoryStore()
+        val remote = FakeRemote()
+        val engine = UploadEngine(
+            store = store,
+            remote = remote,
+            urls = UrlBuilder(),
+            openStream = { _, _ -> throw SecurityException("revoked") },
+            pause = {},
+        )
+        val outcome = engine.uploadLoose(base, folder, "video.mp4", 10, "src-1")
+        assertEquals(SyncFailure.LocalFile, outcome.failure)
+        assertTrue(remote.puts.isEmpty())
+    }
+
     private fun engine(store: MemoryStore, remote: FakeRemote): UploadEngine {
         return UploadEngine(
             store = store,
@@ -128,9 +178,12 @@ private class FakeRemote(
     private val put: WebDavResult<Unit> = WebDavResult.Ok(Unit),
     private val move: WebDavResult<Unit> = WebDavResult.Ok(Unit),
     private val delete: WebDavResult<Unit> = WebDavResult.Ok(Unit),
+    private val putResults: ArrayDeque<WebDavResult<Unit>> = ArrayDeque(),
+    private val moveResults: ArrayDeque<WebDavResult<Unit>> = ArrayDeque(),
 ) : RemoteFiles {
     val puts = mutableListOf<String>()
     val deletes = mutableListOf<String>()
+    var moves = 0
 
     override suspend fun put(
         url: String,
@@ -139,11 +192,16 @@ private class FakeRemote(
         onBytes: (sent: Long) -> Unit,
     ): WebDavResult<Unit> {
         puts += url
-        if (put is WebDavResult.Ok) onBytes(length)
-        return put
+        val result = if (putResults.isNotEmpty()) putResults.removeFirst() else put
+        if (result is WebDavResult.Ok) onBytes(length)
+        return result
     }
 
-    override suspend fun move(from: String, to: String) = move
+    override suspend fun move(from: String, to: String): WebDavResult<Unit> {
+        moves += 1
+        return if (moveResults.isNotEmpty()) moveResults.removeFirst() else move
+    }
+
     override suspend fun delete(url: String): WebDavResult<Unit> {
         deletes += url
         return delete

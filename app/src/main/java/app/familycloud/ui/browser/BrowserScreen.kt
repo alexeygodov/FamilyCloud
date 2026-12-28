@@ -171,6 +171,7 @@ fun BrowserRoute(
     val gridView by viewModel.gridView.collectAsStateWithLifecycle(false)
     val quota by viewModel.quota.collectAsStateWithLifecycle()
     val download by viewModel.download.collectAsStateWithLifecycle()
+    val preparingUpload by viewModel.preparingUpload.collectAsStateWithLifecycle()
     val updateModel: UpdateViewModel = viewModel()
     val context = LocalContext.current
     val transfer = rememberWorkTransfer("uploads")
@@ -179,20 +180,42 @@ fun BrowserRoute(
     }
     val manager = remember { WorkManager.getInstance(context) }
     val uploads by manager.getWorkInfosForUniqueWorkFlow("uploads").collectAsStateWithLifecycle(emptyList())
-    var watchedUpload by remember { mutableStateOf(false) }
+    var watchedUpload by rememberSaveable { mutableStateOf(false) }
+    var lastReportedUploadId by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(uploads) {
         val active = uploads.any { it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED }
-        val finished = uploads.firstOrNull { it.state == WorkInfo.State.SUCCEEDED }
-        if (watchedUpload && !active && finished != null) {
-            val problem = finished.outputData.getString(TransferKeys.FAILURE).orEmpty()
-            val count = finished.outputData.getInt(TransferKeys.DONE, 0)
-            if (problem.isEmpty() && count > 0) {
-                viewModel.reportUploaded(count)
+        val terminal = uploads.firstOrNull {
+            it.state == WorkInfo.State.SUCCEEDED || it.state == WorkInfo.State.FAILED
+        }
+        if (watchedUpload && !active && terminal != null && terminal.id.toString() != lastReportedUploadId) {
+            lastReportedUploadId = terminal.id.toString()
+            if (terminal.state == WorkInfo.State.FAILED) {
+                viewModel.reportUploadFailedCode("NETWORK")
                 viewModel.refresh()
+            } else {
+                val problem = terminal.outputData.getString(TransferKeys.FAILURE).orEmpty()
+                val uploaded = terminal.outputData.getInt(TransferKeys.DONE, 0)
+                val skipped = terminal.outputData.getInt(TransferKeys.SKIPPED, 0)
+                when {
+                    problem.isNotEmpty() -> {
+                        viewModel.reportUploadFailedCode(problem)
+                        if (uploaded > 0 || skipped > 0) viewModel.refresh()
+                    }
+                    uploaded > 0 -> {
+                        viewModel.reportUploaded(uploaded)
+                        viewModel.refresh()
+                    }
+                    skipped > 0 -> {
+                        viewModel.reportUploadAlreadyPresent()
+                        viewModel.refresh()
+                    }
+                }
             }
         }
         watchedUpload = active
     }
+    val uploadLabel = transfer?.label ?: if (preparingUpload) stringResource(R.string.upload_preparing) else null
+    val uploadFraction = if (transfer != null) transfer.fraction else null
     AppUpdateDialog(updateModel)
     BrowserScreen(
         path = path,
@@ -204,8 +227,8 @@ fun BrowserRoute(
         order = order,
         gridView = gridView,
         quota = quota,
-        uploadLabel = transfer?.label,
-        uploadFraction = transfer?.fraction,
+        uploadLabel = uploadLabel,
+        uploadFraction = uploadFraction,
         onCancelUpload = transfer?.onCancel,
         download = download,
         hasBottomBar = hasBottomBar,

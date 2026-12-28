@@ -1,7 +1,11 @@
 package app.familycloud.data.webdav
 
 sealed interface WebDavError {
-    data class Unauthorized(val scheme: String?, val schemes: List<String> = listOfNotNull(scheme)) : WebDavError
+    data class Unauthorized(
+        val scheme: String?,
+        val schemes: List<String> = listOfNotNull(scheme),
+        val stale: Boolean = false,
+    ) : WebDavError
     data object Forbidden : WebDavError
     data object NotFound : WebDavError
     data object MethodNotAllowed : WebDavError
@@ -52,6 +56,7 @@ fun WebDavError.Unauthorized.kind(): UnauthorizedKind {
 
 fun WebDavError.retries(): Boolean = when (this) {
     WebDavError.Timeout, WebDavError.Network, WebDavError.Ssl -> true
+    is WebDavError.Unauthorized -> stale
     is WebDavError.Http -> code in 500..599
     else -> false
 }
